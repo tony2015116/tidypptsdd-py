@@ -1,0 +1,28 @@
+name: preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ui-preview]
+
+permissions: read-all
+
+jobs:
+  screenshots:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Screenshots
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue
+          foreach ($m in "main", "sched", "groups") { python packaging/preview/preview.py $m }
+          Get-ChildItem preview-*.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: preview-*.png

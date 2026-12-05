@@ -19,7 +19,10 @@ from .config import Config
 from .downloader import APP_TITLE, DownloadError, config_path, run_download
 
 
-def log_path() -> Path:
+def log_path(name: str | None = None) -> Path:
+    """Log of the last command line run; scheduled tasks have one log each."""
+    if name:
+        return config_path().with_name("logs") / f"{name}.log"
     return config_path().with_name("last-run.log")
 
 
@@ -36,6 +39,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--profile", help="站点名（默认是窗口里最后选的站点）")
     run.add_argument("--locations", help="栋号或分组，如 \"batch1 606\"（默认用保存的）")
     run.add_argument("--out", help="保存文件夹（默认用保存的）")
+    run.add_argument("--log", help="日志名（定时任务用，日志写到 logs\\名字.log）")
+    run.add_argument("--browser", choices=["edge", "chrome"], help="浏览器（默认用保存的）")
     run.add_argument("--show-browser", action="store_true", help="显示浏览器窗口")
 
     selftest = sub.add_parser("selftest", help="检查窗口和浏览器组件能否启动")
@@ -55,13 +60,15 @@ def run_command(args) -> int:
         config.locations = args.locations
     if args.out:
         config.download_path = args.out
+    if args.browser:
+        config.browser = args.browser
     config.headless = not args.show_browser
     day = (dt.date.today() - dt.timedelta(days=args.days_ago)).isoformat()
     start = args.start or day
     settings = config.job(start, args.end or start, password=os.environ.get("NEDAP_PASSWORD") or None)
 
     # A windowed exe has no console, so the messages also go to a log file.
-    path = log_path()
+    path = log_path(args.log)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
 

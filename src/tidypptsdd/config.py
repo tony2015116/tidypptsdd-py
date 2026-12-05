@@ -59,6 +59,8 @@ class Config:
     browser: str = "edge"
     headless: bool = False
     schedule_time: str = "07:30"
+    # daily tasks: {name, time, profile, locations, download_path, browser}
+    schedules: list[dict] = field(default_factory=list)
 
     # ------------------------------------------------------------------ profiles
     def profile(self, name: str | None = None) -> Profile | None:
@@ -90,6 +92,18 @@ class Config:
 
     def remove_group(self, name: str) -> None:
         self.groups.pop(name, None)
+
+    # ------------------------------------------------------------------ schedules
+    def schedule(self, name: str) -> dict | None:
+        return next((s for s in self.schedules if s.get("name") == name), None)
+
+    def set_schedule(self, entry: dict, old_name: str | None = None) -> None:
+        names = {old_name, entry["name"]}
+        self.schedules = [s for s in self.schedules if s.get("name") not in names] + [entry]
+        self.schedules.sort(key=lambda s: (s.get("time", ""), s.get("name", "")))
+
+    def remove_schedule(self, name: str) -> None:
+        self.schedules = [s for s in self.schedules if s.get("name") != name]
 
     # ------------------------------------------------------------------ jobs
     def job(self, date_start: str, date_end: str, password: str | None = None) -> Settings:

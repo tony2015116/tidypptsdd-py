@@ -10,7 +10,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-TASK_NAME = "tidypptsdd_download"
+TASK_FOLDER = "tidypptsdd"            # tasks live in this Task Scheduler folder
+LEGACY_TASK = "tidypptsdd_download"   # the single task of version 0.1 / 0.2
+
+
+def task_name(name: str) -> str:
+    return f"\\{TASK_FOLDER}\\{name}"
+
+
+def check_schedule_name(name: str) -> str:
+    name = name.strip()
+    if not name or re.search(r'[\\/:*?"<>|]', name):
+        raise ValueError('定时任务名不能为空，也不能含 \\ / : * ? " < > |。')
+    return name
 
 
 def exe_command(extra: list[str]) -> list[str]:
@@ -81,25 +93,73 @@ def _schtasks(args: list[str]) -> subprocess.CompletedProcess:
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def schedule_daily(time: str, run_args: list[str] | None = None, days_ago: int = 1,
-                   taskname: str = TASK_NAME) -> list[str]:
+def schedule_daily(name: str, time: str, run_args: list[str] | None = None, days_ago: int = 1) -> list[str]:
     """Register a daily task that downloads the data of `days_ago` days before. Returns the command."""
     if os.name != "nt":
         raise RuntimeError("定时下载只支持 Windows。")
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", time):
         raise ValueError("定时时间格式应为 HH:MM，例如 07:30。")
-    command = exe_command(["run", "--days-ago", str(days_ago), *(run_args or [])])
+    name = check_schedule_name(name)
+    command = exe_command(["run", "--days-ago", str(days_ago), "--log", name, *(run_args or [])])
     with tempfile.TemporaryDirectory() as tmp:
         xml = Path(tmp) / "task.xml"
         xml.write_text(task_xml(time, command), encoding="utf-16")
-        result = _schtasks(["/Create", "/F", "/TN", taskname, "/XML", str(xml)])
+        result = _schtasks(["/Create", "/F", "/TN", task_name(name), "/XML", str(xml)])
     if result.returncode != 0:
         raise RuntimeError(f"无法创建定时任务：{(result.stderr or result.stdout).strip()}")
     return command
 
 
-def unschedule(taskname: str = TASK_NAME) -> bool:
-    """Remove the task. Returns False when there was none."""
+def unschedule(name: str) -> bool:
+    """Remove a task (a name, or the legacy task). Returns False when there was none."""
     if os.name != "nt":
         return False
-    return _schtasks(["/Delete", "/F", "/TN", taskname]).returncode == 0
+    target = LEGACY_TASK if name == LEGACY_TASK else task_name(name)
+    return _schtasks(["/Delete", "/F", "/TN", target]).returncode == 0
+
+
+def run_now(name: str) -> None:
+    if os.name != "nt":
+        raise RuntimeError("定时下载只支持 Windows。")
+    result = _schtasks(["/Run", "/TN", task_name(name)])
+    if result.returncode != 0:
+        raise RuntimeError(f"无法运行定时任务：{(result.stderr or result.stdout).strip()}")
+
+
+RESULTS = {0: "成功", 1: "部分失败", 2: "失败", 267011: "还没运行过", 267009: "正在运行"}
+
+
+def task_status() -> dict[str, dict]:
+    """Windows' view of our tasks: {name: {state, next, last, result}}. Empty off Windows."""
+    if os.name != "nt":
+        return {}
+    script = (
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+        "$t = @(Get-ScheduledTask -TaskPath '\\" + TASK_FOLDER + "\\' -ErrorAction SilentlyContinue) + "
+        "@(Get-ScheduledTask -TaskName '" + LEGACY_TASK + "' -ErrorAction SilentlyContinue); "
+        "$t | Where-Object { $_ } | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo; "
+        "[pscustomobject]@{ name = $_.TaskName; legacy = ($_.TaskPath -eq '\\'); state = [string]$_.State; "
+        "next = $(if ($i.NextRunTime) { $i.NextRunTime.ToString('yyyy-MM-dd HH:mm') } else { '' }); "
+        "last = $(if ($i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { $i.LastRunTime.ToString('yyyy-MM-dd HH:mm') } else { '' }); "
+        "result = [int64]$i.LastTaskResult } } | ConvertTo-Json -Compress"
+    )
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                             capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    import json
+
+    text = out.stdout.decode("utf-8", errors="replace").strip()
+    if not text:
+        return {}
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return {}
+    rows = rows if isinstance(rows, list) else [rows]
+    status = {}
+    for row in rows:
+        row["result_text"] = RESULTS.get(row.get("result"), f"错误代码 {row.get('result')}")
+        status[row["name"]] = row
+    return status

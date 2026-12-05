@@ -1,7 +1,8 @@
 """Desktop window: pick a saved site, stations or station groups and dates, then download.
 
-Sites (url, username, optionally the password) and station groups are saved in
-config.json, see config.py. The look is the Sun Valley ttk theme (Windows 11 style).
+Sites (url, username, optionally the password), station groups and daily tasks are
+saved in config.json, see config.py. Plain ttk look (as in 0.1); the run output has a
+progress bar and a coloured log.
 """
 
 from __future__ import annotations
@@ -71,6 +72,7 @@ class App:
             "download_path": tk.StringVar(value=config.download_path),
             "browser": tk.StringVar(value=config.browser if config.browser in BROWSER_CHANNELS else "edge"),
             "schedule_time": tk.StringVar(value=config.schedule_time or "07:30"),
+            "schedule_name": tk.StringVar(), "schedule_count": tk.StringVar(),
             "stations": tk.StringVar(), "status": tk.StringVar(value="准备就绪"),
         }
         self.remember = tk.BooleanVar(value=False)
@@ -83,111 +85,105 @@ class App:
         self.root.after(150, self.pump)
 
     # ================================================================== layout
-    def card(self, parent, title: str):
-        ttk = self.ttk
-        outer = ttk.Frame(parent, style="Card.TFrame", padding=(PAD, 10, PAD, PAD))
-        ttk.Label(outer, text=title, style="CardTitle.TLabel").grid(row=0, column=0, columnspan=4, sticky="w",
-                                                                     pady=(0, 8))
-        outer.columnconfigure(1, weight=1)
-        return outer
-
-    def field(self, parent, row: int, label: str, widget, **grid):
-        self.ttk.Label(parent, text=label, style="Field.TLabel").grid(row=row, column=0, sticky="w",
-                                                                        padx=(0, 10), pady=4)
-        widget.grid(row=row, column=1, sticky="ew", pady=4, **grid)
-        return widget
-
     def _build(self):
         tk, ttk, v = self.tk, self.ttk, self.v
         root = self.root
 
-        header = ttk.Frame(root, padding=(PAD + 4, PAD, PAD + 4, 4))
-        header.pack(fill="x")
-        ttk.Label(header, text="测定站 CSV 下载", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text=f"  v{__version__} · 用本机的 Chrome / Edge 登录测定站网站并下载 CSV",
-                  style="Muted.TLabel").pack(side="left", pady=(8, 0))
+        form = ttk.Frame(root, padding=12)
+        form.pack(fill="x")
+        form.columnconfigure(1, weight=1)
 
-        body = ttk.Frame(root, padding=(PAD, 6, PAD, PAD))
-        body.pack(fill="both", expand=True)
-        body.columnconfigure(0, weight=1, uniform="col")
-        body.columnconfigure(1, weight=1, uniform="col")
-        body.rowconfigure(1, weight=1)
+        def row(r, label, widget, hint=""):
+            ttk.Label(form, text=label).grid(row=r, column=0, sticky="w", pady=3, padx=(0, 8))
+            widget.grid(row=r, column=1, sticky="ew", pady=3)
+            if hint:
+                ttk.Label(form, text=hint, style="Muted.TLabel").grid(row=r, column=2, sticky="w", padx=(8, 0))
 
-        # ---------------------------------------------------------- 1. site
-        site = self.card(body, "① 站点账号")
-        site.grid(row=0, column=0, sticky="nsew", padx=(0, 7), pady=(0, 7))
-        pick = ttk.Frame(site)
+        pick = ttk.Frame(form)
         pick.columnconfigure(0, weight=1)
         self.profile_box = ttk.Combobox(pick, textvariable=v["profile"], values=self.profile_names())
         self.profile_box.grid(row=0, column=0, sticky="ew")
         self.profile_box.bind("<<ComboboxSelected>>", lambda e: self.load_profile(v["profile"].get()))
-        ttk.Button(pick, text="新建", command=self.new_profile, width=5).grid(row=0, column=1, padx=(6, 0))
-        ttk.Button(pick, text="删除", command=self.delete_profile, width=5).grid(row=0, column=2, padx=(6, 0))
-        self.field(site, 1, "站点", pick)
-        self.field(site, 2, "网址", ttk.Entry(site, textvariable=v["url"]))
-        self.field(site, 3, "用户名", ttk.Entry(site, textvariable=v["username"]))
-        self.field(site, 4, "密码", ttk.Entry(site, textvariable=v["password"], show="•"))
-        save_row = ttk.Frame(site)
-        ttk.Checkbutton(save_row, text="记住密码（加密保存在本机）", variable=self.remember, style="Switch.TCheckbutton",
-                        state="normal" if self.can_remember else "disabled").pack(side="left")
-        ttk.Button(save_row, text="保存站点", command=self.save_profile).pack(side="right")
-        save_row.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        ttk.Button(pick, text="保存站点", command=self.save_profile).grid(row=0, column=1, padx=(6, 0))
+        ttk.Button(pick, text="新建", command=self.new_profile).grid(row=0, column=2, padx=(6, 0))
+        ttk.Button(pick, text="删除", command=self.delete_profile).grid(row=0, column=3, padx=(6, 0))
+        row(0, "站点", pick, "如 一场、二场")
+        row(1, "网址", ttk.Entry(form, textvariable=v["url"]), "例如 http://192.168.1.10")
+        row(2, "用户名", ttk.Entry(form, textvariable=v["username"]))
+        password_row = ttk.Frame(form)
+        password_row.columnconfigure(0, weight=1)
+        ttk.Entry(password_row, textvariable=v["password"], show="*").grid(row=0, column=0, sticky="ew")
+        ttk.Checkbutton(password_row, text="记住密码", variable=self.remember,
+                        state="normal" if self.can_remember else "disabled").grid(row=0, column=1, padx=(8, 0))
+        row(3, "密码", password_row, "加密保存在本机" if self.can_remember else "")
 
-        # ---------------------------------------------------------- 2. what
-        what = self.card(body, "② 下载内容")
-        what.grid(row=1, column=0, sticky="nsew", padx=(0, 7), pady=(7, 0))
-        self.field(what, 1, "栋号", ttk.Entry(what, textvariable=v["locations"]))
-        self.group_bar = ttk.Frame(what)
-        self.group_bar.grid(row=2, column=1, sticky="ew")
-        ttk.Label(what, textvariable=v["stations"], style="Hint.TLabel", wraplength=400,
-                  justify="left").grid(row=3, column=1, sticky="w", pady=(2, 6))
+        row(4, "栋号", ttk.Entry(form, textvariable=v["locations"]), "如 606, 607、601-610 或分组名")
+        self.group_bar = ttk.Frame(form)
+        self.group_bar.grid(row=5, column=1, sticky="ew")
+        ttk.Label(form, textvariable=v["stations"], style="Hint.TLabel").grid(row=6, column=1, columnspan=2,
+                                                                            sticky="w", pady=(2, 3))
 
-        dates = ttk.Frame(what)
-        ttk.Entry(dates, textvariable=v["date_start"], width=11).pack(side="left")
+        dates = ttk.Frame(form)
+        ttk.Entry(dates, textvariable=v["date_start"], width=12).pack(side="left")
         ttk.Label(dates, text=" 至 ").pack(side="left")
-        ttk.Entry(dates, textvariable=v["date_end"], width=11).pack(side="left")
+        ttk.Entry(dates, textvariable=v["date_end"], width=12).pack(side="left")
         for text, back, span in (("昨天", 1, 1), ("前天", 2, 1), ("近7天", 1, 7)):
-            ttk.Button(dates, text=text, style="Chip.TButton",
+            ttk.Button(dates, text=text, width=6,
                        command=lambda b=back, s=span: self.quick_dates(b, s)).pack(side="left", padx=(6, 0))
-        self.field(what, 4, "日期", dates)
+        row(7, "日期", dates, "YYYY-MM-DD，逐天下载")
 
-        folder = ttk.Frame(what)
+        folder = ttk.Frame(form)
         folder.columnconfigure(0, weight=1)
         ttk.Entry(folder, textvariable=v["download_path"]).grid(row=0, column=0, sticky="ew")
         ttk.Button(folder, text="选择…", command=self.browse).grid(row=0, column=1, padx=(6, 0))
-        ttk.Button(folder, text="打开", command=self.open_folder).grid(row=0, column=2, padx=(6, 0))
-        self.field(what, 5, "保存到", folder)
+        row(8, "保存到", folder)
 
-        browser = ttk.Frame(what)
+        browser = ttk.Frame(form)
         ttk.Radiobutton(browser, text="Edge", value="edge", variable=v["browser"]).pack(side="left")
-        ttk.Radiobutton(browser, text="Chrome", value="chrome", variable=v["browser"]).pack(side="left", padx=(14, 0))
-        ttk.Checkbutton(browser, text="后台运行", variable=self.headless,
-                        style="Switch.TCheckbutton").pack(side="right")
-        self.field(what, 6, "浏览器", browser)
+        ttk.Radiobutton(browser, text="Chrome", value="chrome", variable=v["browser"]).pack(side="left", padx=12)
+        ttk.Checkbutton(browser, text="后台运行（不显示浏览器窗口）", variable=self.headless).pack(side="left", padx=12)
+        row(9, "浏览器", browser)
 
-        # ---------------------------------------------------------- 3. run
-        run = self.card(body, "③ 运行")
-        run.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(7, 0))
-        run.rowconfigure(3, weight=1)
-        run.columnconfigure(0, weight=1)
-        buttons = ttk.Frame(run)
-        buttons.grid(row=1, column=0, columnspan=4, sticky="ew")
-        self.start_button = ttk.Button(buttons, text="开始下载", style="Accent.TButton", command=self.start, width=14)
+        buttons = ttk.Frame(root, padding=(12, 0))
+        buttons.pack(fill="x")
+        self.start_button = ttk.Button(buttons, text="开始下载", command=self.start)
         self.start_button.pack(side="left")
         self.stop_button = ttk.Button(buttons, text="停止", command=self.stop, state="disabled")
-        self.stop_button.pack(side="left", padx=(8, 0))
-        ttk.Label(buttons, textvariable=v["status"], style="Muted.TLabel").pack(side="right")
-        self.progress = ttk.Progressbar(run, mode="determinate")
-        self.progress.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(12, 10))
+        self.stop_button.pack(side="left", padx=8)
+        ttk.Button(buttons, text="打开保存文件夹", command=self.open_folder).pack(side="left")
 
-        log_frame = ttk.Frame(run)
-        log_frame.grid(row=3, column=0, columnspan=4, sticky="nsew")
+        sched = ttk.LabelFrame(root, text="每天定时下载昨天的数据（Windows 计划任务）", padding=8)
+        sched.pack(fill="x", padx=12, pady=(10, 0))
+        ttk.Label(sched, text="名称").pack(side="left")
+        ttk.Entry(sched, textvariable=v["schedule_name"], width=12).pack(side="left", padx=(6, 12))
+        ttk.Label(sched, text="时间").pack(side="left")
+        ttk.Entry(sched, textvariable=v["schedule_time"], width=7).pack(side="left", padx=(6, 12))
+        self.schedule_button = ttk.Button(sched, text="添加定时", command=self.make_schedule)
+        self.schedule_button.pack(side="left")
+        ttk.Button(sched, text="所有定时任务…", command=self.manage_schedules).pack(side="left", padx=8)
+        ttk.Label(sched, textvariable=v["schedule_count"], style="Muted.TLabel").pack(side="left", padx=(4, 0))
+        if os.name != "nt":
+            self.schedule_button.configure(state="disabled")
+
+        # ---------------------------------------------------------- run output (0.2 style)
+        output = ttk.Frame(root, padding=(12, 10, 12, 12))
+        output.pack(fill="both", expand=True)
+        output.columnconfigure(0, weight=1)
+        output.rowconfigure(2, weight=1)
+        status = ttk.Frame(output)
+        status.grid(row=0, column=0, sticky="ew")
+        ttk.Label(status, text="运行信息", style="Section.TLabel").pack(side="left")
+        ttk.Label(status, textvariable=v["status"], style="Muted.TLabel").pack(side="right")
+        self.progress = ttk.Progressbar(output, mode="determinate")
+        self.progress.grid(row=1, column=0, sticky="ew", pady=(6, 8))
+        log_frame = ttk.Frame(output)
+        log_frame.grid(row=2, column=0, sticky="nsew")
         log_frame.rowconfigure(0, weight=1)
         log_frame.columnconfigure(0, weight=1)
-        self.log_box = tk.Text(log_frame, height=16, wrap="word", state="disabled", relief="flat",
+        self.log_box = tk.Text(log_frame, height=12, wrap="word", state="disabled", relief="flat",
                                borderwidth=0, padx=10, pady=8, font=self.mono_font,
                                background="#fafafa", foreground="#1c1c1c", highlightthickness=1,
-                               highlightbackground="#e5e5e5", highlightcolor="#e5e5e5")
+                               highlightbackground="#d9d9d9", highlightcolor="#d9d9d9")
         scroll = ttk.Scrollbar(log_frame, command=self.log_box.yview)
         self.log_box.configure(yscrollcommand=scroll.set)
         self.log_box.grid(row=0, column=0, sticky="nsew")
@@ -196,22 +192,8 @@ class App:
                            ("fail", "#c42b1c"), ("info", "#1c1c1c")):
             self.log_box.tag_configure(tag, foreground=color)
 
-        sched = ttk.Frame(run)
-        sched.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(12, 0))
-        ttk.Label(sched, text="每天定时", style="Field.TLabel").pack(side="left")
-        ttk.Entry(sched, textvariable=v["schedule_time"], width=6).pack(side="left", padx=(8, 4))
-        ttk.Label(sched, text="下载昨天的数据", style="Muted.TLabel").pack(side="left")
-        self.log_button = ttk.Button(sched, text="定时日志", command=self.show_log)
-        self.log_button.pack(side="right")
-        self.unschedule_button = ttk.Button(sched, text="取消", command=self.remove_schedule)
-        self.unschedule_button.pack(side="right", padx=6)
-        self.schedule_button = ttk.Button(sched, text="设为定时", command=self.make_schedule)
-        self.schedule_button.pack(side="right")
-        if os.name != "nt":
-            self.schedule_button.configure(state="disabled")
-            self.unschedule_button.configure(state="disabled")
-
         self.refresh_groups()
+        self.refresh_schedule_count()
 
     # ================================================================== profiles
     def profile_names(self) -> list[str]:
@@ -280,9 +262,9 @@ class App:
         for child in self.group_bar.winfo_children():
             child.destroy()
         for name in list(self.config.groups)[:8]:
-            ttk.Button(self.group_bar, text=f"+ {name}", style="Chip.TButton",
+            ttk.Button(self.group_bar, text=f"+ {name}", style="Small.TButton",
                        command=lambda n=name: self.add_to_locations(n)).pack(side="left", padx=(0, 6))
-        ttk.Button(self.group_bar, text="管理分组…", style="Chip.TButton",
+        ttk.Button(self.group_bar, text="管理分组…", style="Small.TButton",
                    command=self.manage_groups).pack(side="left")
         self.update_stations()
 
@@ -429,6 +411,12 @@ class App:
         self.root.after(150, self.pump)
 
     # ================================================================== schedule
+    def refresh_schedule_count(self):
+        n = len(self.config.schedules)
+        self.v["schedule_count"].set(f"已设置 {n} 个" if n else "还没有定时任务")
+        if not self.v["schedule_name"].get().strip():
+            self.v["schedule_name"].set(self.v["locations"].get().strip().split(" ")[0] if self.v["locations"].get().strip() else "")
+
     def make_schedule(self):
         from tkinter import messagebox
 
@@ -436,35 +424,198 @@ class App:
 
         try:
             job, _ = self.checked_job(need_dates=False)
-            name = self.v["profile"].get().strip()
-            if not name or not self.remember.get():
-                raise ValueError("定时下载需要先保存站点，并打开“记住密码”。")
+            profile = self.v["profile"].get().strip()
+            if not profile or not self.remember.get():
+                raise ValueError("定时下载需要先保存站点，并勾选“记住密码”。")
+            name = schedule.check_schedule_name(self.v["schedule_name"].get() or job.locations)
+            time = self.v["schedule_time"].get().strip()
             if not self.save_profile(quiet=True):
                 return
-            schedule.schedule_daily(self.config.schedule_time, ["--profile", name, "--locations", job.locations,
-                                                                "--out", job.download_path])
+            entry = {"name": name, "time": time, "profile": profile, "locations": job.locations,
+                     "download_path": job.download_path, "browser": job.browser}
+            register_schedule(entry)
+            replaced = self.config.schedule(name) is not None
+            self.config.set_schedule(entry)
+            self.config.save()
         except (ValueError, RuntimeError, OSError) as error:
             messagebox.showwarning("没有设置定时", str(error), parent=self.root)
             return
-        self.append(f"已设置：每天 {self.config.schedule_time} 用站点“{name}”下载昨天的数据（{job.locations}）。")
-        messagebox.showinfo("已设置定时", f"每天 {self.config.schedule_time} 自动下载昨天的数据。\n电脑需要开机并登录。",
-                            parent=self.root)
+        self.refresh_schedule_count()
+        self.append(f"已{'更新' if replaced else '添加'}定时任务“{name}”：每天 {time} 用站点“{profile}”下载昨天的 {job.locations}。")
 
-    def remove_schedule(self):
+    def manage_schedules(self):
+        return ScheduleDialog(self)
+
+
+def register_schedule(entry: dict) -> None:
+    from . import schedule
+
+    schedule.schedule_daily(entry["name"], entry["time"], [
+        "--profile", entry["profile"], "--locations", entry["locations"],
+        "--out", entry["download_path"], "--browser", entry.get("browser", "edge")])
+
+
+class ScheduleDialog:
+    """All daily tasks: when they run next, how the last run went; edit, run now, delete."""
+
+    COLUMNS = (("name", "名称", 90), ("time", "时间", 55), ("profile", "站点", 70), ("locations", "栋号", 150),
+               ("browser", "浏览器", 60), ("next", "下次运行", 125), ("last", "上次运行", 125),
+               ("result", "上次结果", 80))
+
+    def __init__(self, app: App):
+        tk, ttk = app.tk, app.ttk
+        self.app, self.config = app, app.config
+        self.win = win = tk.Toplevel(app.root)
+        win.title("所有定时任务")
+        win.transient(app.root)
+        win.geometry("860x460")
+        win.minsize(760, 400)
+
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(frame, columns=[c[0] for c in self.COLUMNS], show="headings", height=8,
+                                 selectmode="browse")
+        for key, title, width in self.COLUMNS:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, stretch=key in ("locations",), anchor="w")
+        self.tree.tag_configure("bad", foreground="#c42b1c")
+        self.tree.tag_configure("good", foreground="#0f7b0f")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show())
+        bar = ttk.Scrollbar(frame, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=bar.set)
+        bar.grid(row=0, column=1, sticky="ns")
+
+        edit = ttk.LabelFrame(frame, text="选中的定时任务", padding=8)
+        edit.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        edit.columnconfigure(3, weight=1)
+        self.v = {k: tk.StringVar() for k in ("name", "time", "profile", "locations", "download_path", "browser")}
+        ttk.Label(edit, text="名称").grid(row=0, column=0, sticky="w")
+        ttk.Entry(edit, textvariable=self.v["name"], width=14).grid(row=0, column=1, sticky="w", padx=(6, 12))
+        ttk.Label(edit, text="栋号").grid(row=0, column=2, sticky="w")
+        ttk.Entry(edit, textvariable=self.v["locations"]).grid(row=0, column=3, sticky="ew", padx=(6, 0))
+        ttk.Label(edit, text="时间").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(edit, textvariable=self.v["time"], width=14).grid(row=1, column=1, sticky="w", padx=(6, 12),
+                                                                   pady=(6, 0))
+        ttk.Label(edit, text="站点").grid(row=1, column=2, sticky="w", pady=(6, 0))
+        ttk.Combobox(edit, textvariable=self.v["profile"], values=app.profile_names(), state="readonly",
+                     width=16).grid(row=1, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
+        ttk.Label(edit, text="保存到").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(edit, textvariable=self.v["download_path"]).grid(row=2, column=1, columnspan=3, sticky="ew",
+                                                                  padx=(6, 0), pady=(6, 0))
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        for text, command in (("保存修改", self.save), ("立即运行", self.run_now), ("查看日志", self.show_log),
+                              ("删除", self.delete), ("刷新", self.reload)):
+            ttk.Button(buttons, text=text, command=command).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text="关闭", command=win.destroy).pack(side="right")
+        self.reload()
+
+    def selected(self) -> str | None:
+        chosen = self.tree.selection()
+        return chosen[0] if chosen else None
+
+    def reload(self, status: dict | None = None):
         from . import schedule
 
-        self.append("已取消定时下载。" if schedule.unschedule() else "没有找到定时任务。")
+        status = schedule.task_status() if status is None else status
+        keep = self.selected()
+        self.tree.delete(*self.tree.get_children())
+        for entry in self.config.schedules:
+            info = status.get(entry["name"], {})
+            if os.name == "nt" and not info:
+                result, tag = "Windows 中没有这个任务", "bad"
+            else:
+                result = info.get("result_text", "")
+                tag = "good" if result == "成功" else "bad" if result and result not in ("还没运行过", "正在运行") else ""
+            self.tree.insert("", "end", iid=entry["name"], tags=(tag,), values=(
+                entry["name"], entry["time"], entry["profile"], entry["locations"],
+                "Chrome" if entry.get("browser") == "chrome" else "Edge",
+                info.get("next", ""), info.get("last", ""), result))
+        for name, info in status.items():
+            if info.get("legacy") and not self.tree.exists(name):
+                self.tree.insert("", "end", iid=name, tags=("bad",), values=(
+                    name, "", "", "旧版的定时任务，建议删除后重新添加", "", info.get("next", ""),
+                    info.get("last", ""), info.get("result_text", "")))
+        target = keep if keep and self.tree.exists(keep) else next(iter(self.tree.get_children()), None)
+        if target:
+            self.tree.selection_set(target)
+        self.app.refresh_schedule_count()
+
+    def show(self):
+        entry = self.config.schedule(self.selected() or "")
+        for key, var in self.v.items():
+            var.set((entry or {}).get(key, ""))
+
+    def save(self):
+        from tkinter import messagebox
+
+        from . import schedule
+
+        old = self.selected()
+        if not old or not self.config.schedule(old):
+            return
+        entry = {k: var.get().strip() for k, var in self.v.items()}
+        entry["browser"] = self.config.schedule(old).get("browser", "edge")
+        try:
+            entry["name"] = schedule.check_schedule_name(entry["name"])
+            parse_locations(entry["locations"], self.config.groups)
+            profile = self.config.profile(entry["profile"])
+            if profile is None or not profile.remembers_password:
+                raise ValueError("这个站点没有保存密码，定时任务无法登录。请先在主窗口为它勾选“记住密码”并保存站点。")
+            register_schedule(entry)
+            if entry["name"] != old:
+                schedule.unschedule(old)
+            self.config.set_schedule(entry, old_name=old)
+            self.config.save()
+        except (ValueError, RuntimeError, OSError) as error:
+            messagebox.showwarning("没有保存", str(error), parent=self.win)
+            return
+        self.reload()
+        self.tree.selection_set(entry["name"])
+
+    def run_now(self):
+        from tkinter import messagebox
+
+        from . import schedule
+
+        name = self.selected()
+        if not name:
+            return
+        try:
+            schedule.run_now(name)
+        except RuntimeError as error:
+            messagebox.showwarning("没有运行", str(error), parent=self.win)
+            return
+        messagebox.showinfo("已开始运行", f"“{name}”正在后台下载，稍后点“刷新”或“查看日志”看结果。", parent=self.win)
 
     def show_log(self):
         from tkinter import messagebox
 
         from .cli import log_path
 
-        path = log_path()
-        if path.exists():
+        name = self.selected()
+        path = log_path(name) if name else None
+        if path and path.exists():
             open_path(path)
         else:
-            messagebox.showinfo("没有日志", "定时任务还没有运行过。", parent=self.root)
+            messagebox.showinfo("没有日志", "这个定时任务还没有运行过。", parent=self.win)
+
+    def delete(self):
+        from tkinter import messagebox
+
+        from . import schedule
+
+        name = self.selected()
+        if not name or not messagebox.askyesno("删除定时任务", f"删除定时任务“{name}”？", parent=self.win):
+            return
+        schedule.unschedule(name)
+        self.config.remove_schedule(name)
+        self.config.save()
+        self.reload()
 
 
 class GroupDialog:
@@ -496,15 +647,15 @@ class GroupDialog:
         self.listbox.bind("<<ListboxSelect>>", self.on_select)
         ttk.Button(left, text="新建分组", command=self.new).grid(row=1, column=0, sticky="ew", pady=(8, 0))
 
-        right = ttk.Frame(frame, style="Card.TFrame", padding=PAD)
+        right = ttk.LabelFrame(frame, text="分组", padding=PAD)
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
         right.rowconfigure(3, weight=1)
         self.name = tk.StringVar()
-        ttk.Label(right, text="分组名", style="Field.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(right, text="分组名").grid(row=0, column=0, sticky="w")
         ttk.Entry(right, textvariable=self.name).grid(row=1, column=0, sticky="ew", pady=(4, 10))
         ttk.Label(right, text="栋号：逗号或空格分隔，范围写 101-110 或 210-205，也可以写别的分组名",
-                  style="Field.TLabel", wraplength=380).grid(row=2, column=0, sticky="w")
+                  wraplength=380).grid(row=2, column=0, sticky="w")
         self.spec = tk.Text(right, height=4, wrap="word", relief="flat", padx=8, pady=6, font=app.base_font,
                             highlightthickness=1, highlightbackground="#d0d0d0", highlightcolor="#005fb8")
         self.spec.grid(row=3, column=0, sticky="nsew", pady=(4, 6))
@@ -514,7 +665,7 @@ class GroupDialog:
                   justify="left").grid(row=4, column=0, sticky="w")
         buttons = ttk.Frame(right)
         buttons.grid(row=5, column=0, sticky="ew", pady=(10, 0))
-        ttk.Button(buttons, text="保存", style="Accent.TButton", command=self.save).pack(side="left")
+        ttk.Button(buttons, text="保存", command=self.save).pack(side="left")
         ttk.Button(buttons, text="删除", command=self.delete).pack(side="left", padx=8)
         ttk.Button(buttons, text="关闭", command=win.destroy).pack(side="right")
 
@@ -591,36 +742,27 @@ class GroupDialog:
 
 
 def apply_style(root) -> tuple:
-    """Sun Valley theme, a Chinese UI font, and a few extra styles. Returns (base font, mono font)."""
+    """Plain ttk (the system look, as in 0.1) plus a few label styles. Returns (base font, mono font)."""
     from tkinter import font as tkfont
     from tkinter import ttk
 
-    try:
-        import sv_ttk
-
-        sv_ttk.set_theme("light")
-    except Exception:  # noqa: BLE001 - fall back to the plain theme
-        pass
     families = set(tkfont.families(root))
-    ui = next((f for f in ("Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
-                           "WenQuanYi Zen Hei") if f in families), "TkDefaultFont")
-    mono = next((f for f in ("Cascadia Mono", "Consolas", "Microsoft YaHei UI", "WenQuanYi Zen Hei Mono")
-                 if f in families), "TkFixedFont")
-    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "SunValleyBodyFont",
-                 "SunValleyCaptionFont"):
-        try:
-            tkfont.nametofont(name).configure(family=ui, size=10)
-        except Exception:  # noqa: BLE001
-            pass
+    base = tkfont.nametofont("TkDefaultFont").actual()
+    ui = base.get("family", "TkDefaultFont")
+    if not sys.platform.startswith("win"):  # Windows' default font already shows Chinese
+        ui = next((f for f in ("PingFang SC", "Noto Sans CJK SC", "WenQuanYi Zen Hei") if f in families), ui)
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+            tkfont.nametofont(name).configure(family=ui)
+    mono = next((f for f in ("Consolas", "Cascadia Mono", "WenQuanYi Zen Hei Mono") if f in families), "TkFixedFont")
+    size = abs(int(base.get("size", 9))) or 9
     style = ttk.Style(root)
-    style.configure("Title.TLabel", font=(ui, 17, "bold"))
-    style.configure("CardTitle.TLabel", font=(ui, 11, "bold"))
-    style.configure("Field.TLabel", font=(ui, 10))
-    style.configure("Muted.TLabel", font=(ui, 9), foreground="#616161")
-    style.configure("Hint.TLabel", font=(ui, 9), foreground="#005fb8")
-    style.configure("Chip.TButton", font=(ui, 9), padding=(8, 2))
-    style.configure("Accent.TButton", font=(ui, 10, "bold"))
-    return (ui, 10), (mono, 9)
+    if not sys.platform.startswith("win") and "clam" in style.theme_names():
+        style.theme_use("clam")
+    style.configure("Muted.TLabel", foreground="#666666")
+    style.configure("Hint.TLabel", foreground="#005fb8")
+    style.configure("Section.TLabel", font=(ui, size, "bold"))
+    style.configure("Small.TButton", padding=(4, 0))
+    return (ui, size), (mono, size)
 
 
 def run_gui(autoclose_ms: int | None = None, on_ready=None) -> None:
@@ -630,8 +772,8 @@ def run_gui(autoclose_ms: int | None = None, on_ready=None) -> None:
     root = tk.Tk()
     root.title(f"{APP_TITLE} {__version__}")
     App.base_font, App.mono_font = apply_style(root)
-    root.geometry("1100x700")
-    root.minsize(1000, 640)
+    root.geometry("760x760")
+    root.minsize(700, 700)
     app = App(root, Config.load())
     if on_ready:
         on_ready(app)

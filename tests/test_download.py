@@ -149,3 +149,21 @@ def test_end_to_end_with_group(site, tmp_path):
     settings.locations, settings.groups = "g", {"g": "607-606"}
     settings.date_end = settings.date_start
     assert _run(settings) == (2, 0, [])
+
+
+def test_config_schedules(tmp_path):
+    from tidypptsdd.config import Config
+    from tidypptsdd.schedule import check_schedule_name, task_xml
+
+    config = Config()
+    config.set_schedule({"name": "b", "time": "08:00", "profile": "二场", "locations": "501-520"})
+    config.set_schedule({"name": "a", "time": "07:30", "profile": "一场", "locations": "batch1"})
+    config.set_schedule({"name": "a2", "time": "07:30", "profile": "一场", "locations": "batch2"}, old_name="a")
+    assert [s["name"] for s in config.schedules] == ["a2", "b"]
+    config.save(tmp_path / "c.json")
+    assert Config.load(tmp_path / "c.json").schedule("b")["profile"] == "二场"
+    config.remove_schedule("b")
+    assert [s["name"] for s in config.schedules] == ["a2"]
+    with pytest.raises(ValueError):
+        check_schedule_name("a/b")
+    assert "<Arguments>run --log batch1</Arguments>" in task_xml("07:30", ["C:/x/tidypptsdd.exe", "run", "--log", "batch1"])

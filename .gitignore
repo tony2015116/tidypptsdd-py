@@ -8,3 +8,5 @@ dist/
 site/
 .pytest_cache/
 *.spec.bak
+preview-*.png
+preview-appdata/

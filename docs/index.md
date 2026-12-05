@@ -5,7 +5,7 @@
 - 不用装 R 或 Python，下载解压后双击 `tidypptsdd.exe`；
 - 可以保存多套网址和账号（一场、二场……），下拉切换；
 - 栋号可以定义成分组，例如 `batch1` = `101,102,103 210-205`；
-- 可以设成每天定时下载昨天的数据。
+- 可以建多个每天定时下载的任务，每个任务用自己的站点和分组。
 
 ![桌面程序](assets/img/app.png)
 
@@ -14,7 +14,7 @@
 <div class="grid cards" markdown>
 
 - **桌面程序**：Windows 上下载解压后双击 `tidypptsdd.exe`，填好后点“开始下载”。[说明](app.md)
-- **每天定时**：在窗口里点“设为定时”，Windows 任务计划程序每天自动下载。[说明](schedule.md)
+- **每天定时**：在窗口里点“添加定时”，Windows 任务计划程序每天自动下载；可以建多个。[说明](schedule.md)
 - **命令行**：`tidypptsdd.exe run --profile 一场 --locations batch1`，适合放进其他脚本。[说明](cli.md)
 
 </div>

@@ -8,6 +8,8 @@ tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19 下载一段日期
 tidypptsdd.exe run --days-ago 2                        下载前天的数据
 tidypptsdd.exe run --profile 二场 --locations batch1    指定站点和栋号/分组
 tidypptsdd.exe run --out D:\csv                        指定保存文件夹
+tidypptsdd.exe run --browser chrome                     指定浏览器
+tidypptsdd.exe run --log batch1                        日志写到 logs\\batch1.log（定时任务用）
 tidypptsdd.exe run --show-browser                      显示浏览器窗口（默认后台运行）
 tidypptsdd.exe selftest --out D:\tmp                   自检：窗口和浏览器组件能否启动
 ```
@@ -25,7 +27,7 @@ tidypptsdd.exe selftest --out D:\tmp                   自检：窗口和浏览�
 
 ## 日志和退出码
 
-`tidypptsdd.exe` 是窗口程序，命令行运行时不在控制台显示信息，日志写在 `%APPDATA%\tidypptsdd\last-run.log`（每次运行覆盖）。
+`tidypptsdd.exe` 是窗口程序，命令行运行时不在控制台显示信息，日志写在 `%APPDATA%\tidypptsdd\last-run.log`，用了 `--log 名称` 时写在 `%APPDATA%\tidypptsdd\logs\名称.log`（每次运行覆盖）。
 
 | 退出码 | 含义 |
 |---|---|

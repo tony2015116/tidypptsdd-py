@@ -59,6 +59,7 @@ jobs:
           Start-Sleep 2
           $out = Join-Path $PWD "task-test"
           $env:OUT = $out
+          $env:PYTHONIOENCODING = "utf-8"
           python -c @"
           import os, time
           from tidypptsdd.config import Config, Profile

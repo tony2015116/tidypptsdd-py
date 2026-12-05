@@ -52,6 +52,37 @@ jobs:
             }
           }
           Stop-Process -Id $site.Id
+      - name: A daily task really runs, and its status is read back
+        shell: pwsh
+        run: |
+          $site = Start-Process -PassThru -FilePath python -ArgumentList "tests/mock_site.py", "8766"
+          Start-Sleep 2
+          $out = Join-Path $PWD "task-test"
+          $env:OUT = $out
+          python -c @"
+          import os, time
+          from tidypptsdd.config import Config, Profile
+          from tidypptsdd import schedule
+          from tidypptsdd.cli import log_path
+          c = Config(); p = Profile(name='ci', url='http://127.0.0.1:8766', username='test'); p.set_password('secret')
+          c.upsert_profile(p); c.save()
+          schedule.schedule_daily('ci-test', '23:59', ['--profile', 'ci', '--locations', '606 999', '--out', os.environ['OUT'], '--browser', 'edge', '--start', '2024-02-18'])
+          t = time.time(); st = schedule.task_status(); print('::notice title=status::read in %.1fs: %s' % (time.time() - t, st))
+          assert 'ci-test' in st, st
+          schedule.run_now('ci-test')
+          log = log_path('ci-test')
+          for _ in range(120):
+              time.sleep(1)
+              if log.exists() and '完成' in log.read_text(encoding='utf-8'): break
+          print(log.read_text(encoding='utf-8'))
+          time.sleep(3)
+          st = schedule.task_status()['ci-test']; print('::notice title=after::', st)
+          assert st['result'] == 0, st
+          assert schedule.unschedule('ci-test')
+          "@
+          if ($LASTEXITCODE) { exit 1 }
+          if (-not (Test-Path "$out/NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv")) { Write-Output "::error::the task wrote no CSV"; exit 1 }
+          Stop-Process -Id $site.Id
       - name: Zip
         shell: pwsh
         run: |

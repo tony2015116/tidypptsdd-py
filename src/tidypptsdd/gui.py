@@ -62,6 +62,7 @@ class App:
         self.can_remember = password_store_available()
         self.total = 0
         self.counts = {"ok": 0, "empty": 0, "fail": 0}
+        self.following: str | None = None
 
         yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
         self.v = {
@@ -446,6 +447,66 @@ class App:
     def manage_schedules(self):
         return ScheduleDialog(self)
 
+    def follow_task(self, name: str, log: Path, on_done=None, timeout_s: int = 90):
+        """Show the log of a running scheduled task live in 运行信息, with the progress bar."""
+        import re
+
+        self.following = name
+        self.start_button.configure(state="disabled")
+        self.total, self.counts = 0, {"ok": 0, "empty": 0, "fail": 0}
+        self.progress.configure(value=0, maximum=1)
+        self.set_status(f"定时任务“{name}”启动中…")
+        self.append(f"—— 立即运行定时任务“{name}”（由 Windows 任务计划程序在后台运行）——")
+        state = {"pos": 0, "waited": 0.0}
+
+        def finish(message: str, ok: bool):
+            from tkinter import messagebox
+
+            self.following = None
+            self.start_button.configure(state="normal")
+            if on_done:
+                on_done()
+            (messagebox.showinfo if ok else messagebox.showwarning)(f"定时任务“{name}”", message, parent=self.root)
+
+        def poll():
+            try:
+                with open(log, "rb") as handle:
+                    handle.seek(state["pos"])
+                    data = handle.read()
+                end = data.rfind(b"\n") + 1  # only whole lines; the rest comes next time
+                state["pos"] += end
+                chunk = data[:end].decode("utf-8", errors="replace")
+            except OSError:
+                chunk = None
+            if chunk is None:
+                state["waited"] += 0.5
+                if state["waited"] >= timeout_s:
+                    self.append("✗ 定时任务没有启动。请在 Windows“任务计划程序”的 tidypptsdd 文件夹里查看这个任务。")
+                    self.set_status("定时任务没有启动")
+                    finish("定时任务没有启动。", False)
+                    return
+                self.root.after(500, poll)
+                return
+            done = None
+            for line in chunk.splitlines():
+                text = re.sub(r"^\[[\d\- :]+\]\s*", "", line)
+                if not text:
+                    continue
+                total = re.search(r"= (\d+) 个文件", text)
+                if total:
+                    self.total = int(total.group(1))
+                    self.progress.configure(maximum=max(self.total, 1))
+                self.append(text)
+                if text.startswith(("完成。", "错误：", "意外错误：")):
+                    done = text
+            if done:
+                ok = done.startswith("完成。") and "失败 0 个" in done
+                finish(done, ok)
+                return
+            self.root.after(500, poll)
+
+        self.root.after(500, poll)
+
 
 def register_schedule(entry: dict) -> None:
     from . import schedule
@@ -512,6 +573,7 @@ class ScheduleDialog:
                               ("删除", self.delete), ("刷新", self.reload)):
             ttk.Button(buttons, text=text, command=command).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="关闭", command=win.destroy).pack(side="right")
+        self.status_request = 0
         self.reload()
 
     def selected(self) -> str | None:
@@ -519,14 +581,32 @@ class ScheduleDialog:
         return chosen[0] if chosen else None
 
     def reload(self, status: dict | None = None):
-        from . import schedule
+        """Fill the list at once from the settings; Windows' run times come in the background
+        (asking the Task Scheduler takes a few seconds)."""
+        if status is None:
+            self.fill(None)
+            self.status_request += 1
+            request = self.status_request
 
-        status = schedule.task_status() if status is None else status
+            def ask():
+                from . import schedule
+
+                result = schedule.task_status()
+                self.win.after(0, lambda: self.fill(result) if request == self.status_request and
+                               self.win.winfo_exists() else None)
+
+            threading.Thread(target=ask, daemon=True).start()
+        else:
+            self.fill(status)
+
+    def fill(self, status: dict | None):
         keep = self.selected()
         self.tree.delete(*self.tree.get_children())
         for entry in self.config.schedules:
-            info = status.get(entry["name"], {})
-            if os.name == "nt" and not info:
+            info = (status or {}).get(entry["name"], {})
+            if status is None:
+                result, tag = "读取中…", ""
+            elif os.name == "nt" and not info:
                 result, tag = "Windows 中没有这个任务", "bad"
             else:
                 result = info.get("result_text", "")
@@ -535,7 +615,7 @@ class ScheduleDialog:
                 entry["name"], entry["time"], entry["profile"], entry["locations"],
                 "Chrome" if entry.get("browser") == "chrome" else "Edge",
                 info.get("next", ""), info.get("last", ""), result))
-        for name, info in status.items():
+        for name, info in (status or {}).items():
             if info.get("legacy") and not self.tree.exists(name):
                 self.tree.insert("", "end", iid=name, tags=("bad",), values=(
                     name, "", "", "旧版的定时任务，建议删除后重新添加", "", info.get("next", ""),
@@ -578,19 +658,28 @@ class ScheduleDialog:
         self.tree.selection_set(entry["name"])
 
     def run_now(self):
+        """Start the real scheduled task now and follow its log in the main window."""
         from tkinter import messagebox
 
         from . import schedule
+        from .cli import log_path
 
         name = self.selected()
-        if not name:
+        if not name or not self.config.schedule(name):
             return
+        if self.app.following:
+            messagebox.showinfo("请稍等", f"“{self.app.following}”还在运行。", parent=self.win)
+            return
+        log = log_path(name)
         try:
+            log.unlink(missing_ok=True)  # so that only this run's lines are shown
             schedule.run_now(name)
-        except RuntimeError as error:
+        except (RuntimeError, OSError) as error:
             messagebox.showwarning("没有运行", str(error), parent=self.win)
             return
-        messagebox.showinfo("已开始运行", f"“{name}”正在后台下载，稍后点“刷新”或“查看日志”看结果。", parent=self.win)
+        self.app.follow_task(name, log, on_done=lambda: self.win.winfo_exists() and self.reload())
+        self.win.lower(self.app.root)
+        self.app.root.lift()
 
     def show_log(self):
         from tkinter import messagebox

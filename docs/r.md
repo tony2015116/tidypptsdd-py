@@ -6,7 +6,7 @@ R 包 [tidypptsdd](https://github.com/tony2015116/tidypptsdd) 有两种下载方
 |---|---|---|
 | 直接请求网站（不开浏览器） | `get_csv()`、`get_csv_auto()` | 无 |
 | 用 Chrome 或 Edge 下载 | `download_csv_auto()` | ✓ |
-| 每天定时 | `download_csv_schedule()` | “设为定时” |
+| 每天定时 | `download_csv_schedule()` | “添加定时”，可以建多个 |
 
 本程序移植的是 `download_csv_auto()`：
 

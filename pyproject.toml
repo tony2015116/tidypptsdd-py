@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tidypptsdd"
+dynamic = ["version"]
+description = "Download CSV reports of pig performance test stations through Chrome or Edge"
+readme = "README.md"
+license-files = ["LICENSE"]
+authors = [{ name = "Meng Guo", email = "tony2015116@163.com" }]
+requires-python = ">=3.10"
+dependencies = ["playwright>=1.49"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+exe = ["pyinstaller>=6.0"]
+
+[project.scripts]
+tidypptsdd = "tidypptsdd.cli:main"
+
+[project.urls]
+Source = "https://github.com/tony2015116/tidypptsdd-py"
+"R package" = "https://github.com/tony2015116/tidypptsdd"
+
+[tool.hatch.version]
+path = "src/tidypptsdd/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tidypptsdd"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,69 @@
+name: build-exe
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ".[exe,test]"
+      - name: Tests with Edge and Chrome
+        shell: pwsh
+        run: |
+          $env:TIDYPPTSDD_TEST_BROWSER = "edge";   pytest -q -rs; if ($LASTEXITCODE) { exit 1 }
+          $env:TIDYPPTSDD_TEST_BROWSER = "chrome"; pytest -q -rs; if ($LASTEXITCODE) { exit 1 }
+      - run: pyinstaller --noconfirm packaging/tidypptsdd.spec
+      - name: Self-test of the exe (window and Playwright driver)
+        shell: pwsh
+        run: |
+          $p = Start-Process -Wait -PassThru -FilePath "dist/tidypptsdd/tidypptsdd.exe" -ArgumentList "selftest", "--out", "selftest"
+          Get-Content selftest/tidypptsdd-selftest.txt | ForEach-Object { Write-Output "::notice title=selftest::$_" }
+          if ($p.ExitCode -ne 0) { Write-Output "::error title=selftest::the exe could not start"; exit 1 }
+      - name: The exe downloads from a mock site with Edge and Chrome
+        shell: pwsh
+        run: |
+          $site = Start-Process -PassThru -FilePath python -ArgumentList "tests/mock_site.py", "8765"
+          Start-Sleep 2
+          $env:NEDAP_PASSWORD = "secret"
+          foreach ($browser in "edge", "chrome") {
+            $out = Join-Path $PWD "exe-test/$browser"
+            @{ url = "http://127.0.0.1:8765"; username = "test"; locations = "606 999"; download_path = $out; browser = $browser } |
+              ConvertTo-Json | Set-Content -Encoding utf8 "cfg-$browser.json"
+            $p = Start-Process -Wait -PassThru -FilePath "dist/tidypptsdd/tidypptsdd.exe" -ArgumentList "run", "--config", "cfg-$browser.json", "--start", "2024-02-18", "--end", "2024-02-19"
+            Get-Content "$env:APPDATA/tidypptsdd/last-run.log" -Encoding utf8 | ForEach-Object { Write-Output "::notice title=exe-$browser::$_" }
+            if ($p.ExitCode -ne 0) { Write-Output "::error title=exe-$browser::exit code $($p.ExitCode)"; exit 1 }
+            foreach ($f in "NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv",
+                           "NonEmptyCSVs/606/location606_2024-02-19data_2026-12-05download.csv",
+                           "EmptyCSVs/999/location999_2024-02-19data_2026-12-05download.csv") {
+              if (-not (Test-Path "$out/$f")) { Write-Output "::error title=exe-$browser::missing $f"; exit 1 }
+            }
+          }
+          Stop-Process -Id $site.Id
+      - name: Zip
+        shell: pwsh
+        run: |
+          Copy-Item README.md, LICENSE dist/tidypptsdd/
+          Compress-Archive -Path dist/tidypptsdd -DestinationPath tidypptsdd-windows.zip
+          Write-Output "::notice title=size::zip $([int]((Get-Item tidypptsdd-windows.zip).Length / 1MB)) MB"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tidypptsdd-windows
+          path: tidypptsdd-windows.zip
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" tidypptsdd-windows.zip --clobber

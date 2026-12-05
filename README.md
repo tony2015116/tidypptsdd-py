@@ -19,7 +19,7 @@
 
 1. 在 [Releases](https://github.com/tony2015116/tidypptsdd-py/releases) 下载 `tidypptsdd-windows.zip`，解压到固定的文件夹（如 `D:\tidypptsdd`）。
 2. 双击 `tidypptsdd.exe`，选站点（或新建并“保存站点”），填栋号或分组、日期、保存文件夹，选 Edge 或 Chrome。
-3. 点“开始下载”。程序打开浏览器登录，在报表菜单里按文字找到“下载CSV数据”，逐个栋号、逐天下载。
+3. 点“开始下载”。程序打开浏览器登录，在报表菜单里按文字找到“下载CSV数据”（有些网站是“下载区域CSV数据”），逐个栋号、逐天下载。
 
 文件的命名和分类与 R 包相同：
 

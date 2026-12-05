@@ -167,3 +167,20 @@ def test_config_schedules(tmp_path):
     with pytest.raises(ValueError):
         check_schedule_name("a/b")
     assert "<Arguments>run --log batch1</Arguments>" in task_xml("07:30", ["C:/x/tidypptsdd.exe", "run", "--log", "batch1"])
+
+
+def test_end_to_end_location_report(site, tmp_path):
+    """A site with 下载动物CSV数据 and 下载区域CSV数据: the 区域 one is used."""
+    settings = _settings(site, tmp_path)
+    settings.username, settings.date_end = "test2", settings.date_start
+    messages = []
+    try:
+        result = run_download(settings, messages.append)
+    except DownloadError as error:
+        if "无法启动" in str(error):
+            pytest.skip(f"{settings.browser} is not installed")
+        raise
+    assert result == (1, 1, []), messages
+    assert "报表菜单：下载区域CSV数据" in messages
+    saved = tmp_path / "NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv"
+    assert "visit,location" in saved.read_text(encoding="utf-8-sig")

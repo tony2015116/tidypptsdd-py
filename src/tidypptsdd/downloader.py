@@ -26,15 +26,23 @@ LOGIN_USER = 'xpath=//*[@id="frmLogin"]/div[2]/input'
 LOGIN_PASSWORD = 'xpath=//*[@id="frmLogin"]/div[3]/input'
 LOGIN_BUTTON = 'xpath=//*[@id="login_button"]'
 REPORTS_MENU = "xpath=/html/body/div[1]/div[1]/ul/li[4]/a"
-CSV_REPORT_LINK = (
-    'xpath=//*[@id="reports_page"]//ol/li/a['
-    'contains(normalize-space(.), "下载CSV数据") or contains(@href, "DownloadCsvDataReport")]'
+REPORT_LINKS = "xpath=//*[@id=\"reports_page\"]//ol/li/a"
+# The CSV report is "下载CSV数据" on most sites; others have "下载动物CSV数据" and
+# "下载区域CSV数据", and there the 区域 one is wanted. Texts first, then link targets
+# (for a site shown in another language).
+_LINK = 'xpath=//*[@id="reports_page"]//ol/li/a'
+CSV_REPORTS = (
+    ("下载CSV数据", _LINK + '[normalize-space(.) = "下载CSV数据"]'),
+    ("下载区域CSV数据", _LINK + '[normalize-space(.) = "下载区域CSV数据"]'),
+    ("下载CSV数据", _LINK + '[contains(@href, "/DownloadCsvDataReport.")]'),
+    ("下载区域CSV数据", _LINK + '[contains(@href, "/DownloadLocationCsvDataReport.")]'),
 )
 LOCATION_START = 'xpath=//*[@id="criteria"]/report-selection-range/div/div/div/div[1]/input'
 LOCATION_END = 'xpath=//*[@id="criteria"]/report-selection-range/div/div/div/div[2]/input'
 DATE_START = 'xpath=//*[@id="datetimepicker0"]/input'
 DATE_END = 'xpath=//*[@id="datetimepicker1"]/input'
 DOWNLOAD_BUTTON = 'xpath=//*[@id="reports_download_csv_data"]/div[4]/button'
+DOWNLOAD_BUTTON_ANY = 'xpath=//*[starts-with(@id, "reports_download")]//button'  # e.g. the 区域 report
 
 BROWSER_CHANNELS = {"chrome": "chrome", "edge": "msedge"}
 
@@ -165,6 +173,7 @@ def site_urls(url: str) -> dict[str, str]:
     return {
         "login": root + "/login/LoginPage.web",
         "report": root + "/pigperformancetesting/reports/DownloadCsvDataReport.web",
+        "location_report": root + "/pigperformancetesting/reports/DownloadLocationCsvDataReport.web",
     }
 
 
@@ -253,15 +262,26 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
                 raise
             log("登录成功。")
 
+            report_state: dict = {}
+            saved_page = False
             for day in days:
                 for station in stations:
                     if stop_event is not None and stop_event.is_set():
                         log("已停止。")
                         return with_data, empty, failures
                     try:
-                        target, is_empty = download_one(page, urls, staging, folder, station, day, log)
+                        target, is_empty = download_one(page, urls, staging, folder, station, day, log,
+                                                        report_state)
                     except Exception as error:  # keep going with the next station
                         message = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+                        if not saved_page:  # the page as it was, to see what is different on this site
+                            saved_page = True
+                            try:
+                                debug = folder / "tidypptsdd-出错页面.html"
+                                debug.write_text(page.content(), encoding="utf-8")
+                                log(f"出错时的网页已保存到 {debug}，可以发给开发者排查。")
+                            except Exception:  # noqa: BLE001
+                                pass
                         failures.append(f"栋号 {station}，{day}：{message}")
                         log(f"✗ 栋号 {station}，{day} 失败：{message}")
                         continue
@@ -283,15 +303,33 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
     return with_data, empty, failures
 
 
-def open_csv_report(page, urls) -> None:
-    """Open the "下载CSV数据" report through the menu, like a person would; fall back to its URL."""
+def open_csv_report(page, urls, log=None, state: dict | None = None) -> None:
+    """Open the CSV report through the menu, like a person would: "下载CSV数据", or else
+    "下载区域CSV数据". Falls back to the reports' URLs."""
+    state = {} if state is None else state
     try:
         page.locator(REPORTS_MENU).click()
-        page.locator(CSV_REPORT_LINK).first.click(timeout=10_000)
-        page.locator(LOCATION_START).wait_for(state="visible", timeout=15_000)
+        page.locator(REPORT_LINKS).first.wait_for(state="visible", timeout=10_000)
+        for name, xpath in CSV_REPORTS:
+            link = page.locator(xpath)
+            if link.count():
+                if log and state.get("report") != name:
+                    log(f"报表菜单：{name}")
+                state["report"] = name
+                link.first.click()
+                page.locator(LOCATION_START).wait_for(state="visible", timeout=15_000)
+                return
+        raise LookupError("no CSV report in the menu")
     except Exception:
-        page.goto(urls["report"])
-        page.locator(LOCATION_START).wait_for(state="visible")
+        pass
+    for key in ("report", "location_report"):
+        try:
+            page.goto(urls[key])
+            page.locator(LOCATION_START).wait_for(state="visible", timeout=10_000)
+            return
+        except Exception:  # noqa: BLE001
+            continue
+    raise DownloadError("报表菜单里没有找到“下载CSV数据”或“下载区域CSV数据”。")
 
 
 def type_and_enter(locator, text: str) -> None:
@@ -300,8 +338,9 @@ def type_and_enter(locator, text: str) -> None:
     locator.press("Enter")
 
 
-def download_one(page, urls, staging: Path, folder: Path, station: str, day: str, log) -> tuple[Path, bool]:
-    open_csv_report(page, urls)
+def download_one(page, urls, staging: Path, folder: Path, station: str, day: str, log,
+                 state: dict | None = None) -> tuple[Path, bool]:
+    open_csv_report(page, urls, log, state)
 
     location_end = page.locator(LOCATION_END)
     location_end.fill("")
@@ -313,13 +352,15 @@ def download_one(page, urls, staging: Path, folder: Path, station: str, day: str
     type_and_enter(page.locator(DATE_END), picker_day)
 
     with page.expect_download(timeout=120_000) as info:
-        page.locator(DOWNLOAD_BUTTON).click()
+        page.locator(DOWNLOAD_BUTTON).or_(page.locator(DOWNLOAD_BUTTON_ANY)).first.click()
     download = info.value
     failure = download.failure()
     if failure:
         raise DownloadError(f"浏览器下载失败：{failure}")
     name = download.suggested_filename
-    if not re.search(rf"location{re.escape(station)}([^0-9]|$)", name, re.I):
+    # The file name says which station it is (location606_...); some reports do not say.
+    named = re.findall(r"location(\d+)", name, re.I)
+    if named and station not in named:
         raise DownloadError(f"网站返回的文件 {name} 不是栋号 {station} 的数据。")
     staged = staging / f"{station}_{day}.csv"
     download.save_as(staged)

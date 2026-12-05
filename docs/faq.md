@@ -18,9 +18,19 @@
 - 网络慢，超时：重新下载这些栋号即可；
 - 网站返回的文件不是这个栋号的（例如栋号不存在）：检查栋号。
 
-## 找不到“下载CSV数据”菜单
+## 用的是哪个报表菜单
 
-程序按文字“下载CSV数据”或链接 `DownloadCsvDataReport` 找菜单；找不到时直接打开报表的网址。如果网站改版导致仍然失败，请在 [Issues](https://github.com/tony2015116/tidypptsdd-py/issues) 里反馈，附上日志。
+不同网站的报表菜单不一样，程序按这个顺序找：
+
+1. “下载CSV数据”；
+2. “下载区域CSV数据”（菜单里是“下载动物CSV数据”和“下载区域CSV数据”的网站）；
+3. 网站显示成其他语言时，按链接 `DownloadCsvDataReport`、`DownloadLocationCsvDataReport` 找。
+
+日志里“报表菜单：……”一行写着用的是哪个。都找不到时直接打开报表的网址。
+
+## 下载出错，想让开发者看看
+
+第一次出错时，程序把当时的网页保存为保存文件夹里的 `tidypptsdd-出错页面.html`（不含密码）。如果网站改版导致失败，请在 [Issues](https://github.com/tony2015116/tidypptsdd-py/issues) 里反馈，附上日志和这个文件。
 
 ## Windows 提示“已保护你的电脑”
 

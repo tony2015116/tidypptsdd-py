@@ -2,7 +2,7 @@
 
 给不写代码的同事用：Windows 上不用装 Python，也不用装 R，有 Chrome 或 Edge 就行，也不用另外下载浏览器驱动。
 
-![桌面程序](assets/img/app.png)
+![桌面程序](assets/img/main-window.png)
 
 ## 安装
 

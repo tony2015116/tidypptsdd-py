@@ -28,7 +28,7 @@ tidypptsdd.exe run --days-ago 1 --log batch1 --profile 一场 --locations batch1
 
 点 **所有定时任务…**：
 
-![所有定时任务](assets/img/schedules.png)
+![所有定时任务](assets/img/schedules-window.png)
 
 窗口立即打开，列出每个任务的时间、站点、栋号和浏览器；下次运行、上次运行和上次结果（成功 / 部分失败 / 失败 / 还没运行过）要向 Windows 查询，几秒后填上，之前显示“读取中…”。选中一个任务后可以：
 

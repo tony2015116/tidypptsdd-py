@@ -6,7 +6,7 @@
 
 网站：<https://tony2015116.github.io/tidypptsdd-py/>
 
-![桌面程序](docs/assets/img/app.png)
+![桌面程序](docs/assets/img/main-window.png)
 
 ## 功能
 

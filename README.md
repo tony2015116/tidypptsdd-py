@@ -4,6 +4,8 @@
 `download_csv_auto()`（用 Chrome 或 Edge 下载 CSV）做成 Windows 桌面程序，
 **不需要安装 R 或 Python**，电脑上有 Chrome 或 Edge 就行，也不用另外下载浏览器驱动。
 
+网站：<https://tony2015116.github.io/tidypptsdd-py/>
+
 ## 使用
 
 1. 在 [Releases](https://github.com/tony2015116/tidypptsdd-py/releases)（或 Actions 里 `build-exe` 的产物）下载 `tidypptsdd-windows.zip`，解压。

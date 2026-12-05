@@ -4,11 +4,14 @@
 # the exe drives the Chrome or Edge installed on the computer.
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
+
 here = Path(SPECPATH)
 
 a = Analysis(
     [str(here / "tidypptsdd_app.py")],
-    hiddenimports=["tidypptsdd.gui", "tidypptsdd.schedule"],
+    datas=collect_data_files("sv_ttk"),  # the theme's Tcl files and images
+    hiddenimports=["tidypptsdd.gui", "tidypptsdd.schedule", "tidypptsdd.config", "sv_ttk"],
     excludes=["IPython", "jupyter", "notebook", "pytest", "numpy", "pandas", "matplotlib",
               "PyQt5", "PyQt6", "PySide2", "PySide6"],
     noarchive=False,

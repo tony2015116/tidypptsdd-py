@@ -15,7 +15,8 @@ import sys
 from pathlib import Path
 
 from ._version import __version__
-from .downloader import APP_TITLE, DownloadError, Settings, config_path, load_password, run_download
+from .config import Config
+from .downloader import APP_TITLE, DownloadError, config_path, run_download
 
 
 def log_path() -> Path:
@@ -32,6 +33,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--start", help="开始日期 YYYY-MM-DD（不填则用 --days-ago）")
     run.add_argument("--end", help="结束日期 YYYY-MM-DD")
     run.add_argument("--config", help="设置文件（默认是窗口保存的设置）")
+    run.add_argument("--profile", help="站点名（默认是窗口里最后选的站点）")
+    run.add_argument("--locations", help="栋号或分组，如 \"batch1 606\"（默认用保存的）")
+    run.add_argument("--out", help="保存文件夹（默认用保存的）")
     run.add_argument("--show-browser", action="store_true", help="显示浏览器窗口")
 
     selftest = sub.add_parser("selftest", help="检查窗口和浏览器组件能否启动")
@@ -40,12 +44,21 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def run_command(args) -> int:
-    settings = Settings.load(Path(args.config) if args.config else None)
-    settings.password = os.environ.get("NEDAP_PASSWORD") or load_password()
+    config = Config.load(Path(args.config) if args.config else None)
+    problem = ""
+    if args.profile:
+        if config.profile(args.profile) is None:
+            names = "、".join(p.name for p in config.profiles) or "无"
+            problem = f"没有名为 {args.profile} 的站点（已保存：{names}）。"
+        config.active_profile = args.profile
+    if args.locations:
+        config.locations = args.locations
+    if args.out:
+        config.download_path = args.out
+    config.headless = not args.show_browser
     day = (dt.date.today() - dt.timedelta(days=args.days_ago)).isoformat()
-    settings.date_start = args.start or day
-    settings.date_end = args.end or settings.date_start
-    settings.headless = not args.show_browser
+    start = args.start or day
+    settings = config.job(start, args.end or start, password=os.environ.get("NEDAP_PASSWORD") or None)
 
     # A windowed exe has no console, so the messages also go to a log file.
     path = log_path()
@@ -62,8 +75,11 @@ def run_command(args) -> int:
                 except (OSError, UnicodeEncodeError):
                     pass
 
+        if problem:
+            log(f"错误：{problem}")
+            return 2
         if not settings.password:
-            log("错误：没有密码。请在窗口里勾选“记住密码”并下载一次，或设置环境变量 NEDAP_PASSWORD。")
+            log("错误：没有密码。请在窗口里为这个站点勾选“记住密码”并保存，或设置环境变量 NEDAP_PASSWORD。")
             return 2
         try:
             with_data, empty, failures = run_download(settings, log)

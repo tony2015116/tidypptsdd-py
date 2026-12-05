@@ -81,13 +81,14 @@ def _schtasks(args: list[str]) -> subprocess.CompletedProcess:
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def schedule_daily(time: str, days_ago: int = 1, taskname: str = TASK_NAME) -> list[str]:
+def schedule_daily(time: str, run_args: list[str] | None = None, days_ago: int = 1,
+                   taskname: str = TASK_NAME) -> list[str]:
     """Register a daily task that downloads the data of `days_ago` days before. Returns the command."""
     if os.name != "nt":
         raise RuntimeError("定时下载只支持 Windows。")
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", time):
         raise ValueError("定时时间格式应为 HH:MM，例如 07:30。")
-    command = exe_command(["run", "--days-ago", str(days_ago)])
+    command = exe_command(["run", "--days-ago", str(days_ago), *(run_args or [])])
     with tempfile.TemporaryDirectory() as tmp:
         xml = Path(tmp) / "task.xml"
         xml.write_text(task_xml(time, command), encoding="utf-16")

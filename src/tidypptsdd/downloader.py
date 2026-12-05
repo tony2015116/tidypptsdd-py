@@ -8,14 +8,14 @@ the R package: <folder>/NonEmptyCSVs|EmptyCSVs/<station>/location<station>_<date
 
 from __future__ import annotations
 
+import base64
 import csv
 import datetime as dt
 import io
-import json
 import os
 import re
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "tidypptsdd"
@@ -49,6 +49,8 @@ def config_path() -> Path:
 
 @dataclass
 class Settings:
+    """One download job. The saved settings (profiles, groups) are in config.py."""
+
     url: str = ""
     username: str = ""
     locations: str = ""
@@ -57,26 +59,8 @@ class Settings:
     download_path: str = ""
     browser: str = "edge"
     headless: bool = False
-    remember_password: bool = False
-    schedule_time: str = "07:30"
-    # The password is never written to disk.
+    groups: dict = field(default_factory=dict)
     password: str = field(default="", repr=False)
-
-    def save(self) -> None:
-        data = asdict(self)
-        data.pop("password")
-        path = config_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    @classmethod
-    def load(cls, path: Path | None = None) -> "Settings":
-        try:
-            data = json.loads((path or config_path()).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            data = {}
-        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__ and k != "password"}
-        return cls(**known)
 
 
 # --------------------------------------------------------------------------- saved password
@@ -86,10 +70,6 @@ class Settings:
 
 def password_store_available() -> bool:
     return os.name == "nt"
-
-
-def _password_file() -> Path:
-    return config_path().with_name("password.bin")
 
 
 def _dpapi(data: bytes, protect: bool) -> bytes:
@@ -113,49 +93,51 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
         kernel32.LocalFree(blob_out.pbData)
 
 
-def save_password(password: str) -> None:
-    path = _password_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_dpapi(password.encode("utf-8"), protect=True))
+def encrypt_password(password: str) -> str:
+    """DPAPI-encrypted password as base64 text, for the config file."""
+    return base64.b64encode(_dpapi(password.encode("utf-8"), protect=True)).decode("ascii")
 
 
-def load_password() -> str:
-    if not password_store_available():
+def decrypt_password(blob: str) -> str:
+    if not blob or not password_store_available():
         return ""
     try:
-        return _dpapi(_password_file().read_bytes(), protect=False).decode("utf-8")
-    except OSError:
+        return _dpapi(base64.b64decode(blob), protect=False).decode("utf-8")
+    except (OSError, ValueError):
         return ""
-
-
-def forget_password() -> None:
-    try:
-        _password_file().unlink()
-    except OSError:
-        pass
 
 
 # --------------------------------------------------------------------------- input parsing
 
 
-def parse_locations(text: str) -> list[str]:
-    """'606, 607 610-612' -> ['606', '607', '610', '611', '612']"""
+def parse_locations(text: str, groups: dict | None = None, _seen: tuple = ()) -> list[str]:
+    """'606, 607 610-612 batch1' -> stations. Ranges may go down ('210-205');
+    names are groups defined in `groups` (a group may use other groups)."""
+    groups = groups or {}
+    lookup = {name.casefold(): name for name in groups}
     stations: list[str] = []
+    text = re.sub(r"\s*([-~～])\s*", r"\1", text)  # "606 - 608" -> "606-608"
     for token in re.split(r"[\s,，;；、]+", text.strip()):
         if not token:
             continue
-        span = re.fullmatch(r"(\d+)\s*[-~～]\s*(\d+)", token)
+        span = re.fullmatch(r"(\d+)[-~～](\d+)", token)
         if span:
-            low, high = int(span[1]), int(span[2])
-            if low > high or high - low > 500:
-                raise ValueError(f"栋号范围不正确：{token}")
-            stations += [str(n) for n in range(low, high + 1)]
+            low, high = sorted((int(span[1]), int(span[2])))
+            if high - low > 500:
+                raise ValueError(f"栋号范围太大：{token}")
+            width = len(span[1]) if span[1].startswith("0") else 0
+            stations += [str(n).zfill(width) for n in range(low, high + 1)]
         elif token.isdigit():
             stations.append(token)
+        elif token.casefold() in lookup:
+            name = lookup[token.casefold()]
+            if name in _seen:
+                raise ValueError(f"分组 {name} 引用了自己。")
+            stations += parse_locations(groups[name], groups, (*_seen, name))
         else:
-            raise ValueError(f"栋号只能是数字或 606-610 这样的范围：{token}")
-    if not stations:
-        raise ValueError("请填写至少一个栋号。")
+            raise ValueError(f"不认识的栋号或分组：{token}")
+    if not stations and not _seen:
+        raise ValueError("请填写至少一个栋号或分组。")
     return list(dict.fromkeys(stations))
 
 
@@ -231,7 +213,7 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
     urls = site_urls(settings.url)
     if not settings.username.strip() or not settings.password:
         raise ValueError("请填写用户名和密码。")
-    stations = parse_locations(settings.locations)
+    stations = parse_locations(settings.locations, settings.groups)
     days = date_range(settings.date_start, settings.date_end)
     if not settings.download_path.strip():
         raise ValueError("请选择保存文件夹。")
@@ -242,6 +224,7 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
 
     channel = BROWSER_CHANNELS[settings.browser]
     browser_label = "Edge" if settings.browser == "edge" else "Chrome"
+    log(f"保存到 {folder}")
     log(f"共 {len(stations)} 个栋号 × {len(days)} 天 = {len(stations) * len(days)} 个文件。")
 
     with_data = empty = 0
@@ -284,10 +267,10 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
                         continue
                     if is_empty:
                         empty += 1
-                        log(f"○ 栋号 {station}，{day}：无数据，已存到 {target}")
+                        log(f"○ 栋号 {station}，{day}：无数据 → {target.relative_to(folder)}")
                     else:
                         with_data += 1
-                        log(f"✓ 栋号 {station}，{day}：已存到 {target}")
+                        log(f"✓ 栋号 {station}，{day}：有数据 → {target.relative_to(folder)}")
         finally:
             context.close()
             browser.close()

@@ -7,12 +7,11 @@
 ## 使用
 
 1. 在 [Releases](https://github.com/tony2015116/tidypptsdd-py/releases)（或 Actions 里 `build-exe` 的产物）下载 `tidypptsdd-windows.zip`，解压。
-2. 双击 `tidypptsdd.exe`，填写：
-   - 网址（例如 `http://192.168.1.10`）、用户名、密码；
-   - 栋号：`606, 607` 或 `601-610`；
-   - 日期：开始和结束日期（`YYYY-MM-DD`），逐天下载，默认昨天；
-   - 保存文件夹，选 Edge 或 Chrome。
-3. 点“开始下载”。程序会打开浏览器登录，在报表菜单里按文字找到“下载CSV数据”，逐个栋号、逐天下载。
+2. 双击 `tidypptsdd.exe`：
+   - **① 站点账号**：在“站点”里起个名字（如“一场”），填网址、用户名、密码，点“保存站点”。可以存多套，下拉切换；每套可单独“记住密码”。
+   - **② 下载内容**：栋号可写 `606, 607`、`601-610` 或 `210-205`，也可以写分组名。点“管理分组…”定义分组，例如 `batch1` = `101,102,103 210-205`，分组里也能引用别的分组。日期可用“昨天 / 前天 / 近7天”快捷按钮。
+   - 选保存文件夹和 Edge / Chrome。
+3. 点“开始下载”。程序会打开浏览器登录，在报表菜单里按文字找到“下载CSV数据”，逐个栋号、逐天下载，右侧显示进度和彩色日志。
 
 文件的命名和分类与 R 包相同：
 
@@ -22,17 +21,18 @@
   EmptyCSVs/999/location999_2024-02-18data_2024-02-19download.csv
 ```
 
-除密码外的设置会记住。勾选“记住密码”后，密码用 Windows 加密（DPAPI）保存在本机，只有当前 Windows 用户能读取。
+站点、分组和其他设置保存在 `%APPDATA%\tidypptsdd\config.json`。打开“记住密码”后，密码用 Windows 加密（DPAPI）保存，只有当前 Windows 用户能读取。
 
 ### 每天定时下载
 
-勾选“记住密码”，填好时间，点“设为每天定时”，Windows 计划任务会每天在这个时间下载昨天的数据（任务名 `tidypptsdd_download`，电脑需开机并登录）。点“查看上次定时日志”可以看结果。
+保存站点并打开“记住密码”，填好时间，点“设为定时”，Windows 计划任务会每天在这个时间用当前站点、栋号和保存文件夹下载昨天的数据（任务名 `tidypptsdd_download`，电脑需开机并登录）。点“查看上次定时日志”可以看结果。
 
 ### 命令行
 
 ```
 tidypptsdd.exe run                                   按保存的设置下载昨天的数据
 tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19
+tidypptsdd.exe run --profile 二场 --locations batch1   指定站点和栋号/分组
 tidypptsdd.exe run --show-browser                    显示浏览器窗口
 ```
 

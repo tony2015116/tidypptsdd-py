@@ -6,14 +6,20 @@
 
 网站：<https://tony2015116.github.io/tidypptsdd-py/>
 
+![桌面程序](docs/assets/img/app.png)
+
+## 功能
+
+- **多套站点**：网址、用户名和（可选）密码保存成“一场”“二场”等站点，下拉切换；密码用 Windows 加密（DPAPI）保存，只有当前 Windows 用户能读取。
+- **栋号分组**：栋号可写 `606, 607`、`601-610`、`210-205`，或分组名，例如 `batch1` = `101,102,103 210-205`；分组里也能引用别的分组。
+- **运行信息**：进度条、计数和彩色日志（有数据 / 无数据 / 失败）。
+- **多个定时任务**：每个任务有自己的站点、栋号/分组、保存文件夹和时间，每天下载昨天的数据；“所有定时任务”里查看下次运行、上次结果，可修改、立即运行（实时显示进度）、看日志、删除。
+
 ## 使用
 
-1. 在 [Releases](https://github.com/tony2015116/tidypptsdd-py/releases)（或 Actions 里 `build-exe` 的产物）下载 `tidypptsdd-windows.zip`，解压。
-2. 双击 `tidypptsdd.exe`：
-   - **① 站点账号**：在“站点”里起个名字（如“一场”），填网址、用户名、密码，点“保存站点”。可以存多套，下拉切换；每套可单独“记住密码”。
-   - **② 下载内容**：栋号可写 `606, 607`、`601-610` 或 `210-205`，也可以写分组名。点“管理分组…”定义分组，例如 `batch1` = `101,102,103 210-205`，分组里也能引用别的分组。日期可用“昨天 / 前天 / 近7天”快捷按钮。
-   - 选保存文件夹和 Edge / Chrome。
-3. 点“开始下载”。程序会打开浏览器登录，在报表菜单里按文字找到“下载CSV数据”，逐个栋号、逐天下载，右侧显示进度和彩色日志。
+1. 在 [Releases](https://github.com/tony2015116/tidypptsdd-py/releases) 下载 `tidypptsdd-windows.zip`，解压到固定的文件夹（如 `D:\tidypptsdd`）。
+2. 双击 `tidypptsdd.exe`，选站点（或新建并“保存站点”），填栋号或分组、日期、保存文件夹，选 Edge 或 Chrome。
+3. 点“开始下载”。程序打开浏览器登录，在报表菜单里按文字找到“下载CSV数据”，逐个栋号、逐天下载。
 
 文件的命名和分类与 R 包相同：
 
@@ -23,35 +29,36 @@
   EmptyCSVs/999/location999_2024-02-18data_2024-02-19download.csv
 ```
 
-站点、分组和其他设置保存在 `%APPDATA%\tidypptsdd\config.json`。打开“记住密码”后，密码用 Windows 加密（DPAPI）保存，只有当前 Windows 用户能读取。
+设置保存在 `%APPDATA%\tidypptsdd\config.json`。
 
 ### 每天定时下载
 
-可以建多个定时任务，每个任务用自己的站点和栋号/分组，点“所有定时任务…”查看和管理。
-
-保存站点并勾选“记住密码”，填好名称和时间，点“添加定时”。任务建在 Windows 任务计划程序的 `tidypptsdd` 文件夹里，每天下载昨天的数据（电脑需开机并登录）。
+选好站点（勾选“记住密码”并保存）、栋号或分组和保存文件夹，填名称和时间，点“添加定时”。任务建在 Windows 任务计划程序的 `tidypptsdd` 文件夹里（电脑需开机并登录）。点“所有定时任务…”查看和管理；选中后点“立即运行”，主窗口的运行信息会实时显示这个任务的进度。
 
 ### 命令行
 
 ```
-tidypptsdd.exe run                                   按保存的设置下载昨天的数据
+tidypptsdd.exe run                                     按保存的设置下载昨天的数据
 tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19
-tidypptsdd.exe run --profile 二场 --locations batch1   指定站点和栋号/分组
-tidypptsdd.exe run --show-browser                    显示浏览器窗口
+tidypptsdd.exe run --profile 二场 --locations batch1    指定站点和栋号/分组
+tidypptsdd.exe run --out D:\csv --browser chrome       指定保存文件夹和浏览器
+tidypptsdd.exe run --show-browser                      显示浏览器窗口
 ```
 
-日志写在 `%APPDATA%\tidypptsdd\last-run.log`。
+日志写在 `%APPDATA%\tidypptsdd\last-run.log`；定时任务的日志在 `%APPDATA%\tidypptsdd\logs\任务名.log`。
 
 ## 开发
 
 ```
-pip install -e ".[test]"
+pip install -e ".[test,docs]"
 pytest            # 包括用 tests/mock_site.py 模拟网站、真实浏览器的端到端测试
+mkdocs serve      # 本地预览网站
 pip install ".[exe]" && pyinstaller --noconfirm packaging/tidypptsdd.spec
 ```
 
-每次推送到 main，GitHub Actions（`.github/workflows/build-exe.yml`）会在 Windows 上打包 exe，
-用模拟网站分别以 Edge 和 Chrome 实际下载一遍，并上传 `tidypptsdd-windows.zip`；发布 Release 时自动附上这个 zip。
+每次推送到 main，GitHub Actions 会在 Windows 上打包 exe，用模拟网站分别以 Edge 和 Chrome 实际下载，
+再建一个真实的定时任务运行一次，并上传 `tidypptsdd-windows.zip`；发布 Release 时自动附上这个 zip。
+详见网站的[开发与发布](https://tony2015116.github.io/tidypptsdd-py/develop/)。
 
 ## 许可
 

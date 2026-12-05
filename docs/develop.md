@@ -19,7 +19,7 @@ python -m tidypptsdd   # 打开窗口
 |---|---|---|
 | `tests.yml` | 推送、PR | Windows / Linux，Python 3.10 和 3.13，运行全部测试 |
 | `docs.yml` | 推送到 main | 构建网站并发布到 `gh-pages` 分支 |
-| `build-exe.yml` | 推送、PR、发布 Release | 在 Windows 上用 PyInstaller 打包；自检窗口，并用打包好的 exe 分别以 Edge 和 Chrome 从模拟网站下载；上传 `tidypptsdd-windows.zip`，发布 Release 时自动附到 Release 上 |
+| `build-exe.yml` | 推送、PR、发布 Release | 在 Windows 上用 PyInstaller 打包；自检窗口，并用打包好的 exe 分别以 Edge 和 Chrome 从模拟网站下载；再建一个真实的定时任务、立即运行并检查结果；上传 `tidypptsdd-windows.zip`，发布 Release 时自动附到 Release 上 |
 
 ## 发布新版本
 
@@ -30,3 +30,7 @@ python -m tidypptsdd   # 打开窗口
 ## 第一次设置（只需一次）
 
 **网站**：Settings → Pages → Source 选 “Deploy from a branch”，分支选 `gh-pages`、`/ (root)`。`docs.yml` 第一次运行后才会有这个分支。
+
+## 界面截图
+
+文档里的截图用示例数据在 Windows 上生成：把改动推到 `ui-preview` 分支，`preview.yml` 运行 `packaging/preview/preview.py`，截图提交回这个分支的 `packaging/preview/shots/`。

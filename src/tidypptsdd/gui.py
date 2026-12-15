@@ -570,8 +570,12 @@ class ScheduleDialog:
         ttk.Combobox(edit, textvariable=self.v["profile"], values=app.profile_names(), state="readonly",
                      width=16).grid(row=1, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
         ttk.Label(edit, text="保存到").grid(row=2, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(edit, textvariable=self.v["download_path"]).grid(row=2, column=1, columnspan=3, sticky="ew",
-                                                                  padx=(6, 0), pady=(6, 0))
+        folder = ttk.Frame(edit)
+        folder.grid(row=2, column=1, columnspan=3, sticky="ew", padx=(6, 0), pady=(6, 0))
+        folder.columnconfigure(0, weight=1)
+        ttk.Entry(folder, textvariable=self.v["download_path"]).grid(row=0, column=0, sticky="ew")
+        ttk.Button(folder, text="同首页", command=self.use_main_folder).grid(row=0, column=1, padx=(6, 0))
+        ttk.Button(folder, text="选择…", command=self.browse).grid(row=0, column=2, padx=(6, 0))
 
         buttons = ttk.Frame(frame)
         buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
@@ -636,6 +640,22 @@ class ScheduleDialog:
         entry = self.config.schedule(self.selected() or "")
         for key, var in self.v.items():
             var.set((entry or {}).get(key, ""))
+        if entry and not self.v["download_path"].get().strip():
+            self.use_main_folder()  # default: the folder of the main window
+
+    def main_folder(self) -> str:
+        return self.app.v["download_path"].get().strip()
+
+    def use_main_folder(self):
+        self.v["download_path"].set(self.main_folder())
+
+    def browse(self):
+        from tkinter import filedialog
+
+        chosen = filedialog.askdirectory(parent=self.win,
+                                         initialdir=self.v["download_path"].get() or self.main_folder() or str(Path.home()))
+        if chosen:
+            self.v["download_path"].set(chosen)
 
     def preview(self):
         text = self.v["locations"].get().strip()

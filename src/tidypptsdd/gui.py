@@ -556,7 +556,13 @@ class ScheduleDialog:
         ttk.Label(edit, text="名称").grid(row=0, column=0, sticky="w")
         ttk.Entry(edit, textvariable=self.v["name"], width=14).grid(row=0, column=1, sticky="w", padx=(6, 12))
         ttk.Label(edit, text="栋号").grid(row=0, column=2, sticky="w")
-        ttk.Entry(edit, textvariable=self.v["locations"]).grid(row=0, column=3, sticky="ew", padx=(6, 0))
+        # Pick a saved group from the list, or type stations, ranges and group names.
+        self.locations_box = ttk.Combobox(edit, textvariable=self.v["locations"], values=list(self.config.groups))
+        self.locations_box.grid(row=0, column=3, sticky="ew", padx=(6, 0))
+        self.stations = tk.StringVar()
+        ttk.Label(edit, textvariable=self.stations, style="Hint.TLabel").grid(row=3, column=1, columnspan=3,
+                                                                            sticky="w", pady=(6, 0))
+        self.v["locations"].trace_add("write", lambda *_: self.preview())
         ttk.Label(edit, text="时间").grid(row=1, column=0, sticky="w", pady=(6, 0))
         ttk.Entry(edit, textvariable=self.v["time"], width=14).grid(row=1, column=1, sticky="w", padx=(6, 12),
                                                                    pady=(6, 0))
@@ -600,6 +606,7 @@ class ScheduleDialog:
             self.fill(status)
 
     def fill(self, status: dict | None):
+        self.locations_box.configure(values=list(self.config.groups))
         keep = self.selected()
         self.tree.delete(*self.tree.get_children())
         for entry in self.config.schedules:
@@ -629,6 +636,16 @@ class ScheduleDialog:
         entry = self.config.schedule(self.selected() or "")
         for key, var in self.v.items():
             var.set((entry or {}).get(key, ""))
+
+    def preview(self):
+        text = self.v["locations"].get().strip()
+        if not text:
+            self.stations.set("从下拉列表选分组，或填栋号，如 606, 607、601-610")
+            return
+        try:
+            self.stations.set(station_summary(parse_locations(text, self.config.groups)))
+        except ValueError as error:
+            self.stations.set(f"⚠ {error}")
 
     def save(self):
         from tkinter import messagebox

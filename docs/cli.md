@@ -11,6 +11,7 @@ tidypptsdd.exe run --out D:\csv                        指定保存文件夹
 tidypptsdd.exe run --browser chrome                     指定浏览器
 tidypptsdd.exe run --log batch1                        日志写到 logs\\batch1.log（定时任务用）
 tidypptsdd.exe run --show-browser                      显示浏览器窗口（默认后台运行）
+tidypptsdd.exe alerts --profile 一场                    删除系统关注并记入历史（见“删除系统关注”）
 tidypptsdd.exe selftest --out D:\tmp                   自检：窗口和浏览器组件能否启动
 ```
 

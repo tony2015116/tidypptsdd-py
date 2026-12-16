@@ -61,6 +61,10 @@ class Config:
     schedule_time: str = "07:30"
     # daily tasks: {name, time, profile, locations, download_path, browser}
     schedules: list[dict] = field(default_factory=list)
+    # 系统关注: tasks that delete the alerts every N minutes: {name, minutes, profile, browser}
+    alert_schedules: list[dict] = field(default_factory=list)
+    # 系统关注 page address of a site, when the menu does not lead there: {profile: url}
+    alert_urls: dict[str, str] = field(default_factory=dict)
 
     # ------------------------------------------------------------------ profiles
     def profile(self, name: str | None = None) -> Profile | None:
@@ -104,6 +108,13 @@ class Config:
 
     def remove_schedule(self, name: str) -> None:
         self.schedules = [s for s in self.schedules if s.get("name") != name]
+
+    def set_alert_schedule(self, entry: dict) -> None:
+        self.alert_schedules = [s for s in self.alert_schedules if s.get("name") != entry["name"]] + [entry]
+        self.alert_schedules.sort(key=lambda s: s.get("name", ""))
+
+    def remove_alert_schedule(self, name: str) -> None:
+        self.alert_schedules = [s for s in self.alert_schedules if s.get("name") != name]
 
     # ------------------------------------------------------------------ jobs
     def job(self, date_start: str, date_end: str, password: str | None = None) -> Settings:

@@ -1,0 +1,93 @@
+"""系统关注: parsing the table, the history and its statistics, and an end-to-end run
+against tests/mock_site.py (6 alerts, 4 a page; test2's site asks with its own confirm box)."""
+
+import os
+import urllib.request
+
+import pytest
+
+from tidypptsdd.alerts import Alert, parse_rows, read_history, record, run_alerts, split_message, statistics
+from tidypptsdd.downloader import DownloadError, Settings
+
+from test_download import site  # noqa: F401 - the mock site fixture
+
+HEADER = ["", "VPU(Velos系统处理器)", "日期", "", "名字", "系统提示", "已确认"]
+
+
+def test_split_message():
+    assert split_message("输出[1]: 低电流") == ("输出[1]", "低电流")
+    assert split_message("数据总线[1]：第1条主线输出电压过低") == ("数据总线[1]", "第1条主线输出电压过低")
+    assert split_message("未知") == ("", "未知")
+
+
+def test_parse_rows():
+    rows = [{"cells": ["", "vpu2-7", "2026.12.16 20:16", "", "6栋测定站02", "输出[1]: 低电流", ""]},
+            {"cells": ["没有数据"]}]
+    assert parse_rows(HEADER, rows) == [Alert("vpu2-7", "2026-12-16 20:16", "6栋测定站02", "输出[1]: 低电流")]
+    # header that does not line up with the cells (no th for the icon column)
+    assert parse_rows(HEADER[:3] + HEADER[4:], rows)[0].message == "输出[1]: 低电流"
+
+
+def test_history_and_statistics(tmp_path):
+    path = tmp_path / "h.csv"
+    a = Alert("vpu2-7", "2026-12-16 20:11", "6栋测定站06", "输出[1]: 低电流")
+    b = Alert("vpu2-3", "2026-12-16 20:11", "4栋测定站07", "输出[1]: 低电流")
+    c = Alert("vpu2-7", "2026-12-16 20:16", "6栋测定站06", "性能测定站[1]: 初始化期间没有稳定的重量")
+    assert record([a, b], "一场", True, path) == [a, b]
+    assert record([a, c], "一场", True, path) == [c]      # a is already there
+    assert record([a], "二场", True, path) == [a]         # another site
+    rows = read_history(path)
+    assert len(rows) == 4 and rows[0]["类型"] == "低电流" and rows[0]["部件"] == "输出[1]"
+    stats = statistics(rows, "一场")
+    assert stats["total"] == 3 and stats["last"] == "2026-12-16 20:16"
+    assert stats["kinds"][0] == {"类型": "低电流", "次数": 2, "测定站数": 2, "最近一次": "2026-12-16 20:11"}
+    assert stats["stations"][0]["名字"] == "6栋测定站06" and stats["stations"][0]["次数"] == 2
+
+
+@pytest.mark.parametrize("user", ["test", "test2"])
+def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
+    urllib.request.urlopen(site + "maintenance/reset").read()
+    settings = Settings(url=site, username=user, password="secret",
+                        browser=os.environ.get("TIDYPPTSDD_TEST_BROWSER", "chrome"), headless=True)
+    history = tmp_path / "h.csv"
+    messages = []
+    try:
+        result = run_alerts(settings, messages.append, site="一场", history=history)
+    except DownloadError as error:
+        if "无法启动" in str(error):
+            pytest.skip(f"{settings.browser} is not installed")
+        raise
+    # 4 a page, 2 pages; the last one cannot be deleted
+    assert (result["seen"], result["new"], result["deleted"], result["left"]) == (6, 6, 5, 1), messages
+    rows = read_history(history)
+    assert [r["已删除"] for r in rows] == ["是"] * 5 + ["否"]
+    assert rows[0]["已确认"] == "是" and rows[0]["日期"] == "2026-12-16 20:16"
+    again = run_alerts(settings, messages.append, site="一场", history=history)
+    assert (again["seen"], again["new"], again["deleted"]) == (1, 0, 0), messages
+    assert "历史被删除" not in history.read_text(encoding="utf-8-sig")
+
+
+def test_task_xml_every_minutes():
+    from tidypptsdd.schedule import task_xml
+
+    xml = task_xml("08:00", ["C:/x/tidypptsdd.exe", "alerts", "--log", "系统关注-一场"], every_minutes=10)
+    assert "<Interval>PT10M</Interval>" in xml and "<ExecutionTimeLimit>PT10M</ExecutionTimeLimit>" in xml
+    assert "CalendarTrigger" not in xml
+    assert "<CalendarTrigger>" in task_xml("08:00", ["C:/x/tidypptsdd.exe", "run"])
+
+
+def test_cli_alerts(site, tmp_path, monkeypatch):  # noqa: F811
+    from tidypptsdd import cli
+
+    urllib.request.urlopen(site + "maintenance/reset").read()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("NEDAP_PASSWORD", "secret")
+    config = tmp_path / "c.json"
+    config.write_text('{"profiles": [{"name": "一场", "url": "%s", "username": "test"}], "browser": "%s"}'
+                      % (site, os.environ.get("TIDYPPTSDD_TEST_BROWSER", "chrome")), encoding="utf-8")
+    code = cli.main(["alerts", "--config", str(config), "--profile", "一场", "--keep"])
+    log = (tmp_path / "tidypptsdd" / "last-run.log").read_text(encoding="utf-8")
+    if "无法启动" in log:
+        pytest.skip("browser is not installed")
+    assert code == 0 and "系统关注 6 条，新记录 6 条，已删除 0 条，未删除 6 条" in log, log
+    assert len(read_history(tmp_path / "tidypptsdd" / "系统关注历史.csv")) == 6

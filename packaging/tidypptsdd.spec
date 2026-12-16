@@ -8,7 +8,7 @@ here = Path(SPECPATH)
 
 a = Analysis(
     [str(here / "tidypptsdd_app.py")],
-    hiddenimports=["tidypptsdd.gui", "tidypptsdd.schedule", "tidypptsdd.config"],
+    hiddenimports=["tidypptsdd.gui", "tidypptsdd.schedule", "tidypptsdd.config", "tidypptsdd.alerts"],
     excludes=["IPython", "jupyter", "notebook", "pytest", "numpy", "pandas", "matplotlib",
               "PyQt5", "PyQt6", "PySide2", "PySide6"],
     noarchive=False,

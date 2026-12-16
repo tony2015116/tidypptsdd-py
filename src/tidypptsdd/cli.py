@@ -3,6 +3,7 @@
     tidypptsdd.exe                       打开窗口
     tidypptsdd.exe run                   按窗口保存的设置下载昨天的数据（定时任务用的就是这个）
     tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19
+    tidypptsdd.exe alerts --profile 一场  删除“维护 > 系统关注”里的警报并记入历史（每 N 分钟的定时任务用这个）
     tidypptsdd.exe selftest --out DIR    检查 exe 能否正常启动（打包后自测用）
 """
 
@@ -43,9 +44,69 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--browser", choices=["edge", "chrome"], help="浏览器（默认用保存的）")
     run.add_argument("--show-browser", action="store_true", help="显示浏览器窗口")
 
+    alerts = sub.add_parser("alerts", help="删除系统关注（维护 > 系统关注 > 有效），并记入历史")
+    alerts.add_argument("--config", help="设置文件（默认是窗口保存的设置）")
+    alerts.add_argument("--profile", help="站点名（默认是窗口里最后选的站点）")
+    alerts.add_argument("--browser", choices=["edge", "chrome"], help="浏览器（默认用保存的）")
+    alerts.add_argument("--keep", action="store_true", help="只记录，不删除")
+    alerts.add_argument("--log", help="日志名（定时任务用，日志写到 logs\\名字.log）")
+    alerts.add_argument("--show-browser", action="store_true", help="显示浏览器窗口")
+
     selftest = sub.add_parser("selftest", help="检查窗口和浏览器组件能否启动")
     selftest.add_argument("--out", default=".", help="自测报告写到这个文件夹")
     return parser
+
+
+def _open_log(name: str | None, append: bool = False):
+    path = log_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a" if append else "w", encoding="utf-8")
+
+    def log(text: str) -> None:
+        line = f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {text}"
+        handle.write(line + "\n")
+        handle.flush()
+        if sys.stdout is not None:
+            try:
+                print(line, flush=True)
+            except (OSError, UnicodeEncodeError):
+                pass
+
+    return handle, log
+
+
+def alerts_command(args) -> int:
+    from .alerts import run_alerts
+
+    config = Config.load(Path(args.config) if args.config else None)
+    if args.profile:
+        config.active_profile = args.profile
+    if args.browser:
+        config.browser = args.browser
+    config.headless = not args.show_browser
+    profile = config.profile()
+    settings = config.job("", "", password=os.environ.get("NEDAP_PASSWORD") or None)
+    handle, log = _open_log(args.log)
+    with handle:
+        if profile is None:
+            names = "、".join(p.name for p in config.profiles) or "无"
+            log(f"错误：没有名为 {args.profile or ''} 的站点（已保存：{names}）。")
+            return 2
+        if not settings.password:
+            log("错误：没有密码。请在窗口里为这个站点勾选“记住密码”并保存，或设置环境变量 NEDAP_PASSWORD。")
+            return 2
+        try:
+            result = run_alerts(settings, log, site=profile.name, delete=not args.keep,
+                                alerts_url=config.alert_urls.get(profile.name, ""))
+        except (ValueError, DownloadError) as error:
+            log(f"错误：{error}")
+            return 2
+        except Exception as error:  # noqa: BLE001
+            log(f"意外错误：{type(error).__name__}: {error}")
+            return 2
+        log(f"完成。系统关注 {result['seen']} 条，新记录 {result['new']} 条，"
+            f"已删除 {result['deleted']} 条，未删除 {result['left']} 条。")
+    return 0
 
 
 def run_command(args) -> int:
@@ -146,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "run":
         return run_command(args)
+    if args.command == "alerts":
+        return alerts_command(args)
     if args.command == "selftest":
         return selftest(args.out)
     _parser().print_help()

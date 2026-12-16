@@ -14,6 +14,7 @@
 - **栋号分组**：栋号可写 `606, 607`、`601-610`、`210-205`，或分组名，例如 `batch1` = `101,102,103 210-205`；分组里也能引用别的分组。
 - **运行信息**：进度条、计数和彩色日志（有数据 / 无数据 / 失败）。
 - **多个定时任务**：每个任务有自己的站点、栋号/分组、保存文件夹和时间，每天下载昨天的数据；“所有定时任务”里查看下次运行、上次结果，可修改（栋号可从下拉列表选分组，保存文件夹可一键“同首页”）、立即运行（实时显示进度）、看日志、删除。
+- **删除系统关注**：主窗口“系统关注…”，立即或每隔 N 分钟（如 10 分钟）删除“维护 > 系统关注”里的警报，删除前记入历史，并按警报类型和测定站统计累计次数、最近一次时间。见[文档](https://tony2015116.github.io/tidypptsdd-py/alerts/)。
 - **两类网站**：报表菜单是“下载CSV数据”，或“下载动物CSV数据”和“下载区域CSV数据”（自动用“下载区域CSV数据”）。
 
 ## 使用
@@ -44,6 +45,7 @@ tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19
 tidypptsdd.exe run --profile 二场 --locations batch1    指定站点和栋号/分组
 tidypptsdd.exe run --out D:\csv --browser chrome       指定保存文件夹和浏览器
 tidypptsdd.exe run --show-browser                      显示浏览器窗口
+tidypptsdd.exe alerts --profile 一场                    删除系统关注并记入历史
 ```
 
 日志写在 `%APPDATA%\tidypptsdd\last-run.log`；定时任务的日志在 `%APPDATA%\tidypptsdd\logs\任务名.log`。

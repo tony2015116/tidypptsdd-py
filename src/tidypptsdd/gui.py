@@ -152,6 +152,7 @@ class App:
         self.stop_button = ttk.Button(buttons, text="停止", command=self.stop, state="disabled")
         self.stop_button.pack(side="left", padx=8)
         ttk.Button(buttons, text="打开保存文件夹", command=self.open_folder).pack(side="left")
+        ttk.Button(buttons, text="系统关注…", command=self.open_alerts).pack(side="right")
 
         sched = ttk.LabelFrame(root, text="每天定时下载昨天的数据（Windows 计划任务）", padding=8)
         sched.pack(fill="x", padx=12, pady=(10, 0))
@@ -446,6 +447,9 @@ class App:
 
     def manage_schedules(self):
         return ScheduleDialog(self)
+
+    def open_alerts(self):
+        return AlertDialog(self)
 
     def follow_task(self, name: str, log: Path, on_done=None, timeout_s: int = 90):
         """Show the log of a running scheduled task live in 运行信息, with the progress bar."""
@@ -742,6 +746,286 @@ class ScheduleDialog:
         self.config.remove_schedule(name)
         self.config.save()
         self.reload()
+
+
+ALERT_TASK_PREFIX = "系统关注-"
+
+
+class AlertDialog:
+    """维护 > 系统关注: delete the alerts now or every N minutes; history and statistics."""
+
+    KIND_COLUMNS = (("类型", 260), ("次数", 60), ("测定站数", 70), ("最近一次", 130))
+    STATION_COLUMNS = (("名字", 160), ("次数", 60), ("最常见类型", 240), ("最近一次", 130))
+    RECENT_COLUMNS = (("日期", 125), ("VPU", 70), ("名字", 110), ("系统提示", 300), ("已删除", 50))
+
+    def __init__(self, app: App):
+        tk, ttk = app.tk, app.ttk
+        self.app, self.config = app, app.config
+        self.messages: queue.Queue = queue.Queue()
+        self.busy = False
+        self.win = win = tk.Toplevel(app.root)
+        win.title("系统关注")
+        win.transient(app.root)
+        win.geometry("820x640")
+        win.minsize(720, 560)
+
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(3, weight=1)
+        self.profile = tk.StringVar(value=app.v["profile"].get().strip() or self.config.active_profile)
+        self.url = tk.StringVar()
+        self.minutes = tk.StringVar(value="10")
+        self.task_text = tk.StringVar()
+        self.summary = tk.StringVar()
+
+        top = ttk.Frame(frame)
+        top.grid(row=0, column=0, sticky="ew")
+        top.columnconfigure(3, weight=1)
+        ttk.Label(top, text="站点").grid(row=0, column=0, sticky="w")
+        box = ttk.Combobox(top, textvariable=self.profile, values=app.profile_names(), state="readonly", width=14)
+        box.grid(row=0, column=1, sticky="w", padx=(6, 12))
+        box.bind("<<ComboboxSelected>>", lambda e: self.load())
+        ttk.Label(top, text="页面网址").grid(row=0, column=2, sticky="w")
+        ttk.Entry(top, textvariable=self.url).grid(row=0, column=3, sticky="ew", padx=(6, 0))
+        ttk.Label(top, text="可不填：默认打开 网址/system/AlarmPage.web，再不行从“维护”菜单进入",
+                  style="Muted.TLabel").grid(row=1, column=2, columnspan=2, sticky="w", pady=(2, 0))
+
+        now = ttk.Frame(frame)
+        now.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        self.run_button = ttk.Button(now, text="立即检查并删除", command=lambda: self.run(True))
+        self.run_button.pack(side="left")
+        self.look_button = ttk.Button(now, text="只检查不删除", command=lambda: self.run(False))
+        self.look_button.pack(side="left", padx=8)
+        ttk.Button(now, text="打开历史文件", command=self.open_history).pack(side="right")
+
+        timer = ttk.LabelFrame(frame, text="定时删除（Windows 计划任务，后台运行）", padding=8)
+        timer.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        ttk.Label(timer, text="每").pack(side="left")
+        ttk.Entry(timer, textvariable=self.minutes, width=5).pack(side="left", padx=4)
+        ttk.Label(timer, text="分钟").pack(side="left")
+        self.on_button = ttk.Button(timer, text="开启定时", command=self.schedule_on)
+        self.on_button.pack(side="left", padx=(12, 0))
+        self.off_button = ttk.Button(timer, text="关闭定时", command=self.schedule_off)
+        self.off_button.pack(side="left", padx=8)
+        ttk.Button(timer, text="查看日志", command=self.show_log).pack(side="left")
+        ttk.Label(timer, textvariable=self.task_text, style="Muted.TLabel").pack(side="left", padx=(10, 0))
+        if os.name != "nt":
+            self.on_button.configure(state="disabled")
+
+        stats = ttk.Frame(frame)
+        stats.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
+        stats.columnconfigure(0, weight=1)
+        stats.rowconfigure(1, weight=1)
+        head = ttk.Frame(stats)
+        head.grid(row=0, column=0, sticky="ew")
+        ttk.Label(head, text="历史统计", style="Section.TLabel").pack(side="left")
+        ttk.Label(head, textvariable=self.summary, style="Muted.TLabel").pack(side="left", padx=(10, 0))
+        ttk.Button(head, text="刷新", command=self.refresh).pack(side="right")
+        tabs = ttk.Notebook(stats)
+        tabs.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
+        self.kind_tree = self._tree(tabs, "按警报类型", self.KIND_COLUMNS)
+        self.station_tree = self._tree(tabs, "按测定站", self.STATION_COLUMNS)
+        self.recent_tree = self._tree(tabs, "全部记录", self.RECENT_COLUMNS)
+
+        self.log_box = tk.Text(frame, height=7, wrap="word", state="disabled", relief="flat", borderwidth=0,
+                               padx=8, pady=6, font=app.mono_font, background="#fafafa",
+                               highlightthickness=1, highlightbackground="#d9d9d9")
+        self.log_box.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        for tag, color in (("time", "#8a8a8a"), ("ok", "#0f7b0f"), ("alert", "#9a6700"),
+                           ("fail", "#c42b1c"), ("info", "#1c1c1c")):
+            self.log_box.tag_configure(tag, foreground=color)
+        ttk.Button(frame, text="关闭", command=win.destroy).grid(row=5, column=0, sticky="e", pady=(10, 0))
+
+        self.load()
+        self.win.after(150, self.pump)
+
+    def _tree(self, tabs, title, columns):
+        ttk = self.app.ttk
+        holder = ttk.Frame(tabs)
+        holder.columnconfigure(0, weight=1)
+        holder.rowconfigure(0, weight=1)
+        tree = ttk.Treeview(holder, columns=[c[0] for c in columns], show="headings", height=8)
+        for key, width in columns:
+            tree.heading(key, text=key)
+            tree.column(key, width=width, anchor="w", stretch=key in ("类型", "最常见类型", "系统提示"))
+        tree.grid(row=0, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(holder, command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+        bar.grid(row=0, column=1, sticky="ns")
+        tabs.add(holder, text=title)
+        return tree
+
+    # ------------------------------------------------------------------ state
+    def task_name(self) -> str:
+        return ALERT_TASK_PREFIX + self.profile.get().strip()
+
+    def load(self):
+        name = self.profile.get().strip()
+        self.url.set(self.config.alert_urls.get(name, ""))
+        entry = next((s for s in self.config.alert_schedules if s.get("name") == self.task_name()), None)
+        if entry:
+            self.minutes.set(str(entry.get("minutes", 10)))
+            self.task_text.set(f"已开启：每 {entry.get('minutes')} 分钟")
+        else:
+            self.task_text.set("未开启")
+        self.refresh()
+
+    def save_url(self):
+        name, url = self.profile.get().strip(), self.url.get().strip()
+        if url:
+            self.config.alert_urls[name] = url
+        else:
+            self.config.alert_urls.pop(name, None)
+        self.config.save()
+
+    def refresh(self):
+        from .alerts import read_history, statistics
+
+        rows = read_history()
+        stats = statistics(rows, self.profile.get().strip())
+        if stats["total"]:
+            self.summary.set(f"累计 {stats['total']} 次，{len(stats['kinds'])} 种类型，"
+                             f"{len(stats['stations'])} 个测定站；最近一次 {stats['last']}")
+        else:
+            self.summary.set("还没有记录")
+        for tree, items, keys in ((self.kind_tree, stats["kinds"], self.KIND_COLUMNS),
+                                  (self.station_tree, stats["stations"], self.STATION_COLUMNS)):
+            tree.delete(*tree.get_children())
+            for item in items:
+                tree.insert("", "end", values=[item[k] for k, _ in keys])
+        self.recent_tree.delete(*self.recent_tree.get_children())
+        mine = [r for r in rows if r.get("站点") == self.profile.get().strip()]
+        for r in sorted(mine, key=lambda r: r.get("日期", ""), reverse=True):
+            self.recent_tree.insert("", "end", values=[r.get(k, "") for k, _ in self.RECENT_COLUMNS])
+
+    # ------------------------------------------------------------------ run now
+    def job(self):
+        profile = self.config.profile(self.profile.get().strip())
+        if profile is None:
+            raise ValueError("请先在主窗口保存站点。")
+        app = self.app
+        password = app.v["password"].get() if profile.name == app.v["profile"].get().strip() else ""
+        settings = self.config.job("", "", password=password or profile.password())
+        settings.url, settings.username = profile.url, profile.username
+        settings.browser = app.v["browser"].get()
+        settings.headless = app.headless.get()
+        if not settings.password:
+            raise ValueError("这个站点没有密码。请在主窗口填写密码（或勾选“记住密码”）并保存站点。")
+        return profile.name, settings
+
+    def run(self, delete: bool):
+        from tkinter import messagebox
+
+        if self.busy:
+            return
+        try:
+            site, settings = self.job()
+        except ValueError as error:
+            messagebox.showwarning("请检查", str(error), parent=self.win)
+            return
+        self.save_url()
+        self.busy = True
+        for b in (self.run_button, self.look_button):
+            b.configure(state="disabled")
+        threading.Thread(target=self.worker, args=(site, settings, delete, self.url.get().strip()),
+                         daemon=True).start()
+
+    def worker(self, site, settings, delete, url):
+        from .alerts import run_alerts
+
+        log = lambda text: self.messages.put(("log", text))  # noqa: E731
+        try:
+            r = run_alerts(settings, log, site=site, delete=delete, alerts_url=url)
+            log(f"完成。系统关注 {r['seen']} 条，新记录 {r['new']} 条，已删除 {r['deleted']} 条，未删除 {r['left']} 条。")
+        except (ValueError, DownloadError) as error:
+            log(f"错误：{error}")
+        except Exception as error:  # noqa: BLE001
+            log(f"意外错误：{type(error).__name__}: {error}")
+        self.messages.put(("done", None))
+
+    def pump(self):
+        if not self.win.winfo_exists():
+            return
+        while True:
+            try:
+                kind, payload = self.messages.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "log":
+                self.append(payload)
+            else:
+                self.busy = False
+                for b in (self.run_button, self.look_button):
+                    b.configure(state="normal")
+                self.refresh()
+        self.win.after(150, self.pump)
+
+    def append(self, text: str):
+        tag = "ok" if text.startswith(("✓", "完成")) else "alert" if text.startswith("!") else \
+            "fail" if text.startswith(("✗", "错误", "意外错误")) else "info"
+        box = self.log_box
+        box.configure(state="normal")
+        box.insert("end", f"{dt.datetime.now():%H:%M:%S}  ", "time")
+        box.insert("end", text + "\n", tag)
+        box.see("end")
+        box.configure(state="disabled")
+
+    # ------------------------------------------------------------------ schedule
+    def schedule_on(self):
+        from tkinter import messagebox
+
+        from . import schedule
+
+        profile = self.config.profile(self.profile.get().strip())
+        try:
+            if profile is None or not profile.remembers_password:
+                raise ValueError("定时删除需要先保存站点，并勾选“记住密码”。")
+            minutes = int(self.minutes.get().strip())
+            name = self.task_name()
+            browser = self.app.v["browser"].get()
+            self.save_url()
+            schedule.schedule_every(name, minutes, ["--profile", profile.name, "--browser", browser])
+            self.config.set_alert_schedule({"name": name, "minutes": minutes, "profile": profile.name,
+                                            "browser": browser})
+            self.config.save()
+        except (ValueError, RuntimeError, OSError) as error:
+            messagebox.showwarning("没有开启定时", str(error), parent=self.win)
+            return
+        self.task_text.set(f"已开启：每 {minutes} 分钟")
+        self.append(f"已开启定时：每 {minutes} 分钟检查站点“{profile.name}”的系统关注并删除（后台运行）。")
+
+    def schedule_off(self):
+        from . import schedule
+
+        name = self.task_name()
+        schedule.unschedule(name)
+        self.config.remove_alert_schedule(name)
+        self.config.save()
+        self.task_text.set("未开启")
+        self.append("已关闭定时删除。")
+
+    def show_log(self):
+        from tkinter import messagebox
+
+        from .cli import log_path
+
+        path = log_path(self.task_name())
+        if path.exists():
+            open_path(path)
+        else:
+            messagebox.showinfo("没有日志", "定时删除还没有运行过。", parent=self.win)
+
+    def open_history(self):
+        from tkinter import messagebox
+
+        from .alerts import history_path
+
+        path = history_path()
+        if path.exists():
+            open_path(path)
+        else:
+            messagebox.showinfo("没有历史", "还没有记录过系统关注。", parent=self.win)
 
 
 class GroupDialog:

@@ -10,7 +10,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MENU = """<div><div><ul><li><a>a</a></li><li><a>b</a></li><li><a>c</a></li>
-<li><a id="reports" href="/reports.web">报表</a></li></ul></div></div>"""
+<li><a id="reports" href="/reports.web">报表</a></li><li><a href="#">设置</a></li>
+<li><a href="/system/OverviewPage.web">维护</a></li></ul></div></div>"""
 
 LOGIN = """<!doctype html><html><head><meta charset="utf-8"></head><body>
 <form id="frmLogin" method="post" action="/login/LoginPage.web">
@@ -49,6 +50,57 @@ document.getElementById('go').onclick = () => {{
 </script></body></html>"""
 
 
+MAINTENANCE = f"""<!doctype html><html><head><meta charset="utf-8"></head><body>{MENU}
+<div><ol><li><a href="/system/EventsPage.web">事件</a></li><li><a href="/system/AlarmPage.web">系统关注</a></li></ol></div>
+</body></html>"""
+
+# Like Velos 2020's /system/AlarmPage.web: the table fills in after the page loads, 4 rows a
+# page with page numbers; 删除系统警报 (no confirm box) moves all alerts to 历史, except the
+# ones that cannot be deleted; a second, hidden 删除系统警报 belongs to the 历史 tab.
+ALERT_PAGE = """<!doctype html><html><head><meta charset="utf-8"></head><body>{menu}
+<div id="system-alarm-page"><ul class="nav nav-tabs">
+<li><a class="nav-link active" id="active-tab" href="#active">有效</a></li>
+<li><a class="nav-link" id="history-tab" href="#history">历史</a></li></ul>
+<div id="active"><table><thead><tr><th class="checkbox-column"><input type="checkbox"></th>
+<th>VPU(Velos系统处理器)</th><th>日期</th><th></th><th>名字</th><th>系统提示</th><th>已确认</th></tr></thead>
+<tbody id="rows"></tbody></table><ul class="pagination" id="pages"></ul></div>
+<div id="history" style="display:none"><table><thead><tr><th>VPU</th><th>日期</th><th>名字</th><th>系统提示</th></tr></thead></table></div>
+<div class="content-footer">
+<a class="btn" data-bind="enable: canRemoveAlarms(), click: removeAlarms, visible: selectedTab() == 0" href="#" id="del">删除系统警报</a>
+<a class="btn" data-bind="enable: hasEditPermissions(), click: removeHistory, visible: selectedTab() == 1" href="#" id="delhist" style="display:none">删除系统警报</a>
+</div></div>
+<script>
+const alarms = {alarms};
+const show = n => {{
+  rows.innerHTML = alarms.slice((n - 1) * 4, n * 4).map(a => `<tr><td><input type="checkbox"></td><td>${{a[1]}}</td>
+    <td>${{a[2]}}</td><td><i class="fa fa-exclamation-circle"></i></td><td>${{a[3]}}</td><td><span>${{a[4]}}</span></td>
+    <td><span class="fa fa-check" style="${{a[5] ? '' : 'display:none'}}">✓</span></td></tr>`).join('');
+  const total = Math.ceil(alarms.length / 4);
+  pages.innerHTML = total > 1 ? [...Array(total).keys()].map(i => `<li><a href="#" onclick="show(${{i + 1}});return false">${{i + 1}}</a></li>`).join('') : '';
+}};
+setTimeout(() => show(1), 700);
+del.onclick = () => {{ fetch('/system/delete').then(() => 0); return false; }};
+delhist.onclick = () => {{ fetch('/system/delete-history'); return false; }};
+</script></body></html>"""
+
+ALERTS = []
+
+
+def reset_alerts():
+    ALERTS[:] = [
+        (1, "vpu2-7", "2026.12.16 20:16", "6栋测定站02", "性能测定站[1]: 初始化期间没有稳定的重量"),
+        (2, "vpu2-7", "2026.12.16 20:11", "6栋测定站06", "输出[1]: 低电流"),
+        (3, "vpu2-3", "2026.12.16 20:11", "4栋测定站07", "输出[1]: 低电流"),
+        (4, "vpu2-1", "2026.12.16 20:11", "3栋测定站07", "输出[1]: 低电流"),
+        (5, "vpu2-1", "2026.12.16 18:41", "3栋测定站05", "天线输入端口[0]: 天线断开或调整错误"),
+        (6, "vpu2-1", "2026.12.12 16:05", "Vpu", "数据总线[1]: 第1条主线输出电压过低", False, True),
+    ]
+    ALERTS[:5] = [a + (i == 0, False) for i, a in enumerate(ALERTS[:5])]  # (…, confirmed, cannot be deleted)
+
+
+reset_alerts()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -67,6 +119,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def alarm_page(self):
+        import json
+
+        return ALERT_PAGE.format(menu=MENU, alarms=json.dumps(ALERTS, ensure_ascii=False))
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         form = urllib.parse.parse_qs(self.rfile.read(length).decode())
@@ -81,9 +138,25 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/login/LoginPage.web":
             return self.send(LOGIN)
+        if url.path == "/maintenance/reset":  # for the tests
+            reset_alerts()
+            return self.send("ok")
         kind = self.session()
         if kind is None:
             return self.send("", extra={"Location": "/login/LoginPage.web"}, code=303)
+        if url.path == "/system/OverviewPage.web":
+            return self.send(MAINTENANCE if kind == "ok" else MAINTENANCE.replace("AlarmPage", "AlarmPage2"))
+        if url.path == "/system/AlarmPage.web" and kind == "ok":  # test2's site: only through the menu
+            return self.send(self.alarm_page())
+        if url.path == "/system/AlarmPage2.web":
+            return self.send(self.alarm_page())
+        if url.path == "/system/delete":
+            ALERTS[:] = [a for a in ALERTS if a[6]]
+            return self.send("ok")
+        if url.path == "/system/delete-history":
+            ALERTS.clear()  # must never be called
+            ALERTS.append((0, "x", "2000.01.01 00:00", "历史被删除", "错误：点了历史的删除按钮", False, True))
+            return self.send("ok")
         if url.path == "/home.web":
             return self.send(HOME)
         if url.path == "/reports.web":

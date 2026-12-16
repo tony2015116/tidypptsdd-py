@@ -59,6 +59,7 @@ nav:
       - 命令行: cli.md
   - 运行:
       - 每天定时下载: schedule.md
+      - 删除系统关注: alerts.md
       - 常见问题: faq.md
   - R 版: https://tony2015116.github.io/tidypptsdd/
   - 关于:

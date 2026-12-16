@@ -38,21 +38,34 @@ def _xml(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def task_xml(time: str, command: list[str]) -> str:
-    """Daily, also on battery, catch up a missed run, at most 2 hours, for the current user."""
+def task_xml(time: str, command: list[str], every_minutes: int | None = None) -> str:
+    """Daily (or every N minutes), also on battery, catch up a missed run, for the current user.
+    A daily run may take 2 hours; a run every N minutes is stopped after N minutes."""
     start = dt.date.today().isoformat() + f"T{time}:00"
+    if every_minutes:
+        trigger = f"""<TimeTrigger>
+      <Repetition><Interval>PT{every_minutes}M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      <StartBoundary>{start}</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>"""
+        description = f"tidypptsdd: delete the system alerts every {every_minutes} minutes"
+        limit = f"PT{max(every_minutes, 5)}M"
+    else:
+        trigger = f"""<CalendarTrigger>
+      <StartBoundary>{start}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
+    </CalendarTrigger>"""
+        description = "tidypptsdd: daily download of the station CSVs"
+        limit = "PT2H"
     user = os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")
     arguments = subprocess.list2cmdline(command[1:])
     workdir = str(Path(command[0]).parent)
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>tidypptsdd: daily download of the station CSVs</Description></RegistrationInfo>
+  <RegistrationInfo><Description>{description}</Description></RegistrationInfo>
   <Triggers>
-    <CalendarTrigger>
-      <StartBoundary>{start}</StartBoundary>
-      <Enabled>true</Enabled>
-      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
-    </CalendarTrigger>
+    {trigger}
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -74,7 +87,7 @@ def task_xml(time: str, command: list[str]) -> str:
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>{limit}</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
@@ -104,6 +117,24 @@ def schedule_daily(name: str, time: str, run_args: list[str] | None = None, days
     with tempfile.TemporaryDirectory() as tmp:
         xml = Path(tmp) / "task.xml"
         xml.write_text(task_xml(time, command), encoding="utf-16")
+        result = _schtasks(["/Create", "/F", "/TN", task_name(name), "/XML", str(xml)])
+    if result.returncode != 0:
+        raise RuntimeError(f"无法创建定时任务：{(result.stderr or result.stdout).strip()}")
+    return command
+
+
+def schedule_every(name: str, minutes: int, run_args: list[str]) -> list[str]:
+    """Register a task that runs `tidypptsdd alerts ...` every `minutes` minutes, starting now."""
+    if os.name != "nt":
+        raise RuntimeError("定时任务只支持 Windows。")
+    if not 1 <= int(minutes) <= 1440:
+        raise ValueError("间隔应为 1 到 1440 分钟。")
+    name = check_schedule_name(name)
+    command = exe_command(["alerts", "--log", name, *run_args])
+    start = (dt.datetime.now() + dt.timedelta(minutes=1)).strftime("%H:%M")
+    with tempfile.TemporaryDirectory() as tmp:
+        xml = Path(tmp) / "task.xml"
+        xml.write_text(task_xml(start, command, every_minutes=int(minutes)), encoding="utf-16")
         result = _schtasks(["/Create", "/F", "/TN", task_name(name), "/XML", str(xml)])
     if result.returncode != 0:
         raise RuntimeError(f"无法创建定时任务：{(result.stderr or result.stdout).strip()}")

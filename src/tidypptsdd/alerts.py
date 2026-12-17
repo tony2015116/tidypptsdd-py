@@ -365,10 +365,23 @@ def _delete_button(page):
     return visible[0]
 
 
+# Whether 删除系统警报 can be used. Asked from the page's own view model (canRemoveAlarms) when
+# knockout is there; else from the attribute. Never from a.disabled: knockout's enable binding
+# sets that property on an <a> while the alerts load and, when enabling it again, only removes
+# the attribute, so a.disabled stays true although the button works (this was the 0.2.4/0.2.5 bug).
+ENABLED_JS = """
+b => {
+  try {
+    const vm = window.ko && window.ko.dataFor(b);
+    if (vm && typeof vm.canRemoveAlarms === 'function') return !!vm.canRemoveAlarms();
+  } catch (e) {}
+  return !(b.hasAttribute('disabled') || b.getAttribute('aria-disabled') === 'true' || b.classList.contains('disabled'));
+}
+"""
+
+
 def _enabled(button) -> bool:
-    return bool(button.evaluate(
-        "b => !(b.disabled || b.hasAttribute('disabled') || b.getAttribute('aria-disabled') === 'true'"
-        " || b.classList.contains('disabled'))"))
+    return bool(button.evaluate(ENABLED_JS))
 
 
 def _answer_confirm_box(page, log) -> None:

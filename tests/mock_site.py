@@ -80,7 +80,10 @@ const show = n => {{
   const total = Math.ceil(alarms.length / 4);
   pages.innerHTML = total > 1 ? [...Array(total).keys()].map(i => `<li><a href="#" onclick="show(${{i + 1}});return false">${{i + 1}}</a></li>`).join('') : '';
 }};
-setTimeout(() => show(1), 700);
+// Knockout's enable binding on an <a>: while the alerts load the button is disabled with
+// element.disabled = true; enabling it only removes the attribute, so a.disabled stays true.
+del.disabled = true;
+setTimeout(() => {{ show(1); del.removeAttribute('disabled'); }}, 700);
 del.onclick = () => {{ fetch('/system/delete').then(() => 0); return false; }};
 delhist.onclick = () => {{ fetch('/system/delete-history'); return false; }};
 </script></body></html>"""
@@ -112,6 +115,9 @@ setTimeout(() => {{
     <td><span class="fa fa-check" style="${{a[5] ? '' : 'display:none'}}"></span></td></tr>`).join('');
   if (alarms.some(a => !a[5])) del.setAttribute('disabled', 'disabled');
 }}, 700);
+// A stand-in for knockout: the page's view model says whether 删除系统警报 can be used.
+window.ko = {{ dataFor: () => ({{ canRemoveAlarms: () => alarms.length > 0 && alarms.every(a => a[5]) }}) }};
+del.disabled = true;
 all.onchange = () => document.querySelectorAll('tbody input:not([disabled])').forEach(b => b.checked = all.checked);
 actions.onclick = () => {{ menu.style.display = 'block'; }};
 conf.onclick = () => {{

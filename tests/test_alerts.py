@@ -28,6 +28,21 @@ def test_parse_rows():
     assert parse_rows(HEADER[:3] + HEADER[4:], rows)[0].message == "输出[1]: 低电流"
 
 
+def test_iso_date():
+    from tidypptsdd.alerts import iso_date
+
+    assert iso_date("2026.12.16 20:16") == "2026-12-16 20:16"
+    assert iso_date("16.12.2026 20:16") == "2026-12-16 20:16"
+    assert iso_date("12/16/2026 08:05:09") == "2026-12-16 08:05:09"
+
+
+def test_parse_rows_by_column_ids():
+    """Velos 2024: header texts are translations, the columns are known by their ids."""
+    header = ["checkbox", "vpu VPU", "time 时间", "exclamation", "bc 位置", "alarm 警报", "confirmed 确认"]
+    rows = [{"cells": ["", "vpu2-1", "16.12.2026 20:11", "", "3栋测定站07", "输出[1]: 低电流", ""], "confirmed": True}]
+    assert parse_rows(header, rows) == [Alert("vpu2-1", "2026-12-16 20:11", "3栋测定站07", "输出[1]: 低电流", "是")]
+
+
 def test_history_and_statistics(tmp_path):
     path = tmp_path / "h.csv"
     a = Alert("vpu2-7", "2026-12-16 20:11", "6栋测定站06", "输出[1]: 低电流")
@@ -44,7 +59,7 @@ def test_history_and_statistics(tmp_path):
     assert stats["stations"][0]["名字"] == "6栋测定站06" and stats["stations"][0]["次数"] == 2
 
 
-@pytest.mark.parametrize("user", ["test", "test2"])
+@pytest.mark.parametrize("user", ["test", "test2", "test3"])
 def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
     urllib.request.urlopen(site + "maintenance/reset").read()
     settings = Settings(url=site, username=user, password="secret",
@@ -62,6 +77,9 @@ def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
     rows = read_history(history)
     assert [r["已删除"] for r in rows] == ["是"] * 5 + ["否"]
     assert rows[0]["已确认"] == "是" and rows[0]["日期"] == "2026-12-16 20:16"
+    assert rows[1]["系统提示"] == "输出[1]: 低电流" and rows[1]["名字"] == "6栋测定站06"
+    if user == "test3":
+        assert "“删除系统警报”不可用或没有删掉，先全选“确认”，再删除。" in messages and "确认框：点“确定”" in messages
     again = run_alerts(settings, messages.append, site="一场", history=history)
     assert (again["seen"], again["new"], again["deleted"]) == (1, 0, 0), messages
     assert "历史被删除" not in history.read_text(encoding="utf-8-sig")

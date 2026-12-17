@@ -83,12 +83,20 @@ class App:
         self.load_profile(config.active_profile)
         self.v["locations"].trace_add("write", lambda *_: self.update_stations())
         self.update_stations()
+        self.alerts = AlertPanel(self, self.alerts_tab)
         self.root.after(150, self.pump)
 
     # ================================================================== layout
     def _build(self):
         tk, ttk, v = self.tk, self.ttk, self.v
-        root = self.root
+        # Two tabs: 数据下载 (the 0.2 window as it was) and 系统关注.
+        self.tabs = ttk.Notebook(self.root)
+        self.tabs.pack(fill="both", expand=True, padx=6, pady=(6, 0))
+        root = self.download_tab = ttk.Frame(self.tabs)
+        self.alerts_tab = ttk.Frame(self.tabs)
+        self.tabs.add(root, text="  数据下载  ")
+        self.tabs.add(self.alerts_tab, text="  系统关注  ")
+        self.tabs.bind("<<NotebookTabChanged>>", lambda e: self.on_tab())
 
         form = ttk.Frame(root, padding=12)
         form.pack(fill="x")
@@ -152,7 +160,6 @@ class App:
         self.stop_button = ttk.Button(buttons, text="停止", command=self.stop, state="disabled")
         self.stop_button.pack(side="left", padx=8)
         ttk.Button(buttons, text="打开保存文件夹", command=self.open_folder).pack(side="left")
-        ttk.Button(buttons, text="系统关注…", command=self.open_alerts).pack(side="right")
 
         sched = ttk.LabelFrame(root, text="每天定时下载昨天的数据（Windows 计划任务）", padding=8)
         sched.pack(fill="x", padx=12, pady=(10, 0))
@@ -448,8 +455,10 @@ class App:
     def manage_schedules(self):
         return ScheduleDialog(self)
 
-    def open_alerts(self):
-        return AlertDialog(self)
+    def on_tab(self):
+        """Opening 系统关注 shows the site chosen on 数据下载, with fresh statistics."""
+        if self.tabs.index("current") == 1 and getattr(self, "alerts", None):
+            self.alerts.show_site(self.v["profile"].get().strip())
 
     def follow_task(self, name: str, log: Path, on_done=None, timeout_s: int = 90):
         """Show the log of a running scheduled task live in 运行信息, with the progress bar."""
@@ -751,25 +760,21 @@ class ScheduleDialog:
 ALERT_TASK_PREFIX = "系统关注-"
 
 
-class AlertDialog:
-    """维护 > 系统关注: delete the alerts now or every N minutes; history and statistics."""
+class AlertPanel:
+    """The 系统关注 tab: delete the alerts now or every N minutes; history and statistics."""
 
     KIND_COLUMNS = (("类型", 260), ("次数", 60), ("测定站数", 70), ("最近一次", 130))
     STATION_COLUMNS = (("名字", 160), ("次数", 60), ("最常见类型", 240), ("最近一次", 130))
     RECENT_COLUMNS = (("日期", 125), ("VPU", 70), ("名字", 110), ("系统提示", 300), ("已删除", 50))
 
-    def __init__(self, app: App):
+    def __init__(self, app: App, parent):
         tk, ttk = app.tk, app.ttk
         self.app, self.config = app, app.config
         self.messages: queue.Queue = queue.Queue()
         self.busy = False
-        self.win = win = tk.Toplevel(app.root)
-        win.title("系统关注")
-        win.transient(app.root)
-        win.geometry("820x640")
-        win.minsize(720, 560)
+        self.win = parent
 
-        frame = ttk.Frame(win, padding=12)
+        frame = ttk.Frame(parent, padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(3, weight=1)
@@ -801,15 +806,18 @@ class AlertDialog:
 
         timer = ttk.LabelFrame(frame, text="定时删除（Windows 计划任务，后台运行）", padding=8)
         timer.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        ttk.Label(timer, text="每").pack(side="left")
-        ttk.Entry(timer, textvariable=self.minutes, width=5).pack(side="left", padx=4)
-        ttk.Label(timer, text="分钟").pack(side="left")
-        self.on_button = ttk.Button(timer, text="开启定时", command=self.schedule_on)
+        row = ttk.Frame(timer)
+        row.pack(fill="x")
+        ttk.Label(row, text="每").pack(side="left")
+        ttk.Entry(row, textvariable=self.minutes, width=5).pack(side="left", padx=4)
+        ttk.Label(row, text="分钟").pack(side="left")
+        self.on_button = ttk.Button(row, text="开启定时", command=self.schedule_on)
         self.on_button.pack(side="left", padx=(12, 0))
-        self.off_button = ttk.Button(timer, text="关闭定时", command=self.schedule_off)
+        self.off_button = ttk.Button(row, text="关闭定时", command=self.schedule_off)
         self.off_button.pack(side="left", padx=8)
-        ttk.Button(timer, text="查看日志", command=self.show_log).pack(side="left")
-        ttk.Label(timer, textvariable=self.task_text, style="Muted.TLabel").pack(side="left", padx=(10, 0))
+        ttk.Button(row, text="查看日志", command=self.show_log).pack(side="left")
+        ttk.Label(timer, textvariable=self.task_text, style="Muted.TLabel").pack(side="bottom", anchor="w",
+                                                                                 pady=(8, 0), before=row)
         if os.name != "nt":
             self.on_button.configure(state="disabled")
 
@@ -835,10 +843,19 @@ class AlertDialog:
         for tag, color in (("time", "#8a8a8a"), ("ok", "#0f7b0f"), ("alert", "#9a6700"),
                            ("fail", "#c42b1c"), ("info", "#1c1c1c")):
             self.log_box.tag_configure(tag, foreground=color)
-        ttk.Button(frame, text="关闭", command=win.destroy).grid(row=5, column=0, sticky="e", pady=(10, 0))
 
+        self.box = box
         self.load()
         self.win.after(150, self.pump)
+        self.win.after(60_000, self.auto_refresh)
+
+    def show_site(self, name: str):
+        self.box.configure(values=self.app.profile_names())
+        if name and name != self.profile.get():
+            self.profile.set(name)
+            self.load()
+        else:
+            self.refresh()
 
     def _tree(self, tabs, title, columns):
         ttk = self.app.ttk
@@ -866,10 +883,31 @@ class AlertDialog:
         entry = next((s for s in self.config.alert_schedules if s.get("name") == self.task_name()), None)
         if entry:
             self.minutes.set(str(entry.get("minutes", 10)))
-            self.task_text.set(f"已开启：每 {entry.get('minutes')} 分钟")
-        else:
-            self.task_text.set("未开启")
         self.refresh()
+
+    def last_run(self) -> str:
+        """When the scheduled task last ran and its result, from its log."""
+        from .cli import log_path
+
+        path = log_path(self.task_name())
+        try:
+            lines = path.read_text(encoding="utf-8").strip().splitlines()
+        except OSError:
+            return ""
+        import re
+
+        last = re.sub(r"^\[\d{4}-(\d\d-\d\d \d\d:\d\d):\d\d\]\s*", r"\1 ", lines[-1]) if lines else ""
+        last = re.sub(r"系统关注 \d+ 条，新记录 \d+ 条，", "", last.replace("完成。", ""))
+        return f"上次运行 {last}" if last else ""
+
+    def auto_refresh(self):
+        """While 系统关注 is shown, read the history again every minute (the scheduled task adds to it)."""
+        try:
+            if self.app.tabs.index("current") == 1 and not self.busy:
+                self.refresh()
+        except Exception:  # noqa: BLE001 - the window is closing
+            return
+        self.win.after(60_000, self.auto_refresh)
 
     def save_url(self):
         name, url = self.profile.get().strip(), self.url.get().strip()
@@ -881,6 +919,9 @@ class AlertDialog:
 
     def refresh(self):
         from .alerts import read_history, statistics
+
+        entry = next((s for s in self.config.alert_schedules if s.get("name") == self.task_name()), None)
+        self.task_text.set(f"状态：已开启，每 {entry.get('minutes')} 分钟一次。{self.last_run()}" if entry else "状态：未开启")
 
         rows = read_history()
         stats = statistics(rows, self.profile.get().strip())
@@ -992,7 +1033,7 @@ class AlertDialog:
         except (ValueError, RuntimeError, OSError) as error:
             messagebox.showwarning("没有开启定时", str(error), parent=self.win)
             return
-        self.task_text.set(f"已开启：每 {minutes} 分钟")
+        self.refresh()
         self.append(f"已开启定时：每 {minutes} 分钟检查站点“{profile.name}”的系统关注并删除（后台运行）。")
 
     def schedule_off(self):
@@ -1002,7 +1043,7 @@ class AlertDialog:
         schedule.unschedule(name)
         self.config.remove_alert_schedule(name)
         self.config.save()
-        self.task_text.set("未开启")
+        self.refresh()
         self.append("已关闭定时删除。")
 
     def show_log(self):
@@ -1182,8 +1223,8 @@ def run_gui(autoclose_ms: int | None = None, on_ready=None) -> None:
     root = tk.Tk()
     root.title(f"{APP_TITLE} {__version__}")
     App.base_font, App.mono_font = apply_style(root)
-    root.geometry("760x760")
-    root.minsize(700, 700)
+    root.geometry("780x800")
+    root.minsize(720, 740)
     app = App(root, Config.load())
     if on_ready:
         on_ready(app)

@@ -3,7 +3,9 @@ downloader relies on. Run: python mock_site.py PORT
 
 User test / secret: a site with "下载CSV数据".
 User test2 / secret: a site with "下载动物CSV数据" and "下载区域CSV数据" (the 区域 one is wanted);
-its files are named without a station number."""
+its files are named without a station number.
+User test3 / secret: like test, but its 系统关注 page is Velos 2024's: headers translated at run
+time (known by their column ids), 删除系统警报 disabled until every alert is 确认ed, and a confirm box."""
 
 import sys
 import urllib.parse
@@ -83,6 +85,46 @@ del.onclick = () => {{ fetch('/system/delete').then(() => 0); return false; }};
 delhist.onclick = () => {{ fetch('/system/delete-history'); return false; }};
 </script></body></html>"""
 
+# Velos 2024: same page, but the header texts come from translations, 删除系统警报 is disabled
+# until every alert is confirmed (多项操作 > 确认 of the ticked ones), and it asks first.
+ALERT_PAGE_2024 = """<!doctype html><html><head><meta charset="utf-8"></head><body>{menu}
+<div id="system-alarm-page"><ul class="nav nav-tabs">
+<li><a class="nav-link active" id="active-tab" href="#active">有效</a></li>
+<li><a class="nav-link" id="history-tab" href="#history">历史</a></li></ul>
+<div id="active"><div class="dropdown"><button class="btn dropdown-toggle" id="actions">操作</button>
+<div class="dropdown-menu" id="menu" style="display:none"><a class="dropdown-item" href="#">全选</a>
+<a class="dropdown-item" href="#" data-bind="enable: $root.hasEditPermissions(), click: $root.confirmAlarms" id="conf">确认</a></div></div>
+<table><thead><tr><th data-bind="column: {{id: 'checkbox'}}"><input type="checkbox" id="all"></th>
+<th data-bind="column: {{id: 'vpu', sortAttribute: 'vpu'}}">VPU</th><th data-bind="column: {{id: 'time'}}">时间</th>
+<th data-bind="column: {{id: 'exclamation'}}"></th><th data-bind="column: {{id: 'bc'}}">位置</th>
+<th data-bind="column: {{id: 'alarm'}}">警报</th><th data-bind="column: {{id: 'confirmed'}}">确认</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
+<div class="modal" id="ask" style="display:none"><p>删除全部系统警报？</p><button id="yes">确定</button><button>取消</button></div>
+<div class="content-footer">
+<a class="btn" data-bind="enable: canRemoveAlarms(), click: removeAlarms, visible: selectedTab() == 0" href="#" id="del">删除系统警报</a>
+<a class="btn" data-bind="click: removeHistory, visible: selectedTab() == 1" href="#" id="delhist" style="display:none">删除系统警报</a>
+</div></div>
+<script>
+const alarms = {alarms};
+setTimeout(() => {{
+  rows.innerHTML = alarms.map(a => `<tr><td><input type="checkbox" value="${{a[0]}}" ${{a[5] ? 'disabled' : ''}}></td>
+    <td data-bind="columnId: 'vpu'">${{a[1]}}</td><td>${{a[2]}}</td><td></td><td>${{a[3]}}</td><td>${{a[4]}}</td>
+    <td><span class="fa fa-check" style="${{a[5] ? '' : 'display:none'}}"></span></td></tr>`).join('');
+  if (alarms.some(a => !a[5])) del.setAttribute('disabled', 'disabled');
+}}, 700);
+all.onchange = () => document.querySelectorAll('tbody input:not([disabled])').forEach(b => b.checked = all.checked);
+actions.onclick = () => {{ menu.style.display = 'block'; }};
+conf.onclick = () => {{
+  const ids = [...document.querySelectorAll('tbody input:checked')].map(b => b.value).join(',');
+  fetch('/system/confirm?ids=' + ids).then(() => location.reload()); return false; }};
+del.onclick = () => {{
+  if (del.hasAttribute('disabled')) return false;
+  ask.style.display = 'block';
+  yes.onclick = () => fetch('/system/delete').then(() => {{ ask.style.display = 'none'; }});
+  return false; }};
+delhist.onclick = () => {{ fetch('/system/delete-history'); return false; }};
+</script></body></html>"""
+
 ALERTS = []
 
 
@@ -107,7 +149,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def session(self):
         cookie = self.headers.get("Cookie") or ""
-        return "loc" if "session=loc" in cookie else "ok" if "session=ok" in cookie else None
+        for kind in ("loc", "v24", "ok"):
+            if f"session={kind}" in cookie:
+                return kind
+        return None
 
     def send(self, body, ctype="text/html; charset=utf-8", extra=None, code=200):
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -128,8 +173,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         form = urllib.parse.parse_qs(self.rfile.read(length).decode())
         user = (form.get("select_username") or [""])[0]
-        if user in ("test", "test2") and form.get("input_password") == ["secret"]:
-            kind = "loc" if user == "test2" else "ok"
+        if user in ("test", "test2", "test3") and form.get("input_password") == ["secret"]:
+            kind = {"test2": "loc", "test3": "v24"}.get(user, "ok")
             self.send("", extra={"Set-Cookie": f"session={kind}; Path=/", "Location": "/home.web"}, code=303)
         else:
             self.send(LOGIN)
@@ -148,6 +193,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(MAINTENANCE if kind == "ok" else MAINTENANCE.replace("AlarmPage", "AlarmPage2"))
         if url.path == "/system/AlarmPage.web" and kind == "ok":  # test2's site: only through the menu
             return self.send(self.alarm_page())
+        if url.path == "/system/AlarmPage.web" and kind == "v24":
+            return self.send(ALERT_PAGE_2024.format(menu=MENU, alarms=__import__("json").dumps(ALERTS, ensure_ascii=False)))
+        if url.path == "/system/confirm":
+            ids = set(urllib.parse.parse_qs(url.query).get("ids", [""])[0].split(","))
+            ALERTS[:] = [a[:5] + (True,) + a[6:] if str(a[0]) in ids else a for a in ALERTS]
+            return self.send("ok")
         if url.path == "/system/AlarmPage2.web":
             return self.send(self.alarm_page())
         if url.path == "/system/delete":

@@ -37,6 +37,9 @@ ACTIVE_PANE = "#active"
 # second, hidden 删除系统警报 for the 历史 tab (removeHistory), which must never be clicked.
 DELETE_BUTTON = "a[data-bind*='removeAlarms'], button[data-bind*='removeAlarms']"
 DELETE_TEXT = "删除系统警报"
+# 多项操作 > 确认 (confirmAlarms) of the 有效 tab.
+CONFIRM_ITEM = "a[data-bind*='confirmAlarms'], button[data-bind*='confirmAlarms']"
+CONFIRM_TEXTS = ("确定", "确认", "是", "删除", "OK", "Ok", "Yes", "Delete")
 
 HISTORY_FIELDS = ("记录时间", "站点", "VPU", "日期", "名字", "系统提示", "部件", "类型", "已确认", "已删除")
 
@@ -48,11 +51,14 @@ READ_TABLE_JS = r"""
   const pane = document.querySelector('#active');
   let tables = [...(pane || document).querySelectorAll('table')];
   if (!pane) tables = tables.filter(visible);
-  const table = tables.find(t => /系统提示/.test((t.tHead || t).textContent || '')) || null;
+  // Velos 2020 writes 系统提示 in the header; 2024 translates it at run time, so the
+  // table of the 有效 pane is taken as it is, and columns are known by their ids.
+  const table = (pane && tables[0]) || tables.find(t => /系统提示/.test((t.tHead || t).textContent || '')) || null;
   if (!table) return null;
   const text = c => (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim();
   const headRow = table.tHead ? table.tHead.rows[0] : table.rows[0];
-  const header = headRow ? [...headRow.cells].map(text) : [];
+  const columnId = c => { const m = /id:\s*'(\w+)'/.exec(c.getAttribute('data-bind') || ''); return m ? m[1] : ''; };
+  const header = headRow ? [...headRow.cells].map(c => (columnId(c) + ' ' + text(c)).trim()) : [];
   const body = table.tBodies.length ? [...table.tBodies].flatMap(b => [...b.rows]) : [...table.rows].slice(1);
   const rows = body.filter(r => !pane || visible(r) || !visible(pane)).map(r => ({
     cells: [...r.cells].map(text),
@@ -73,6 +79,7 @@ PAGE_LINKS_JS = r"""
 """
 
 DATE_RE = re.compile(r"(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?")
+DAY_FIRST_RE = re.compile(r"(\d{1,2})([.\-/])(\d{1,2})[.\-/](\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?")
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,10 @@ class Alert:
     def kind(self) -> str:
         return split_message(self.message)[1]
 
+    @property
+    def ident(self) -> tuple:
+        return (self.vpu, self.date, self.name, self.message)
+
     def key(self, site: str) -> tuple:
         return (site, self.vpu, self.date, self.name, self.message)
 
@@ -104,10 +115,17 @@ def split_message(message: str) -> tuple[str, str]:
 
 
 def iso_date(text: str) -> str:
+    """'2026.12.16 20:16' -> '2026-12-16 20:16'; also 16.12.2026 (day first) and 12/16/2026
+    (month first), the other date formats a Velos user can choose."""
     match = DATE_RE.search(text or "")
-    if not match:
-        return (text or "").strip()
-    y, m, d, hh, mm, ss = match.groups()
+    if match:
+        y, m, d, hh, mm, ss = match.groups()
+    else:
+        other = DAY_FIRST_RE.search(text or "")
+        if not other:
+            return (text or "").strip()
+        a, sep, b, y, hh, mm, ss = other.groups()
+        d, m = (b, a) if sep == "/" else (a, b)
     value = f"{int(y):04d}-{int(m):02d}-{int(d):02d} {int(hh):02d}:{mm}"
     return value + (f":{ss}" if ss else "")
 
@@ -118,17 +136,22 @@ def parse_rows(header: list[str], rows: list[dict]) -> list[Alert]:
     alerts = []
     columns = {}
     for i, title in enumerate(header):
-        for key, word in (("vpu", "VPU"), ("date", "日期"), ("name", "名字"), ("message", "系统提示"),
-                          ("confirmed", "已确认")):
-            if word.casefold() in title.casefold() and key not in columns:
+        first = title.split(" ")[0]  # the column id (vpu, time, bc, alarm, confirmed), if any
+        for key, ids, words in (("vpu", ("vpu",), ("VPU",)), ("date", ("time",), ("日期",)),
+                                ("name", ("bc",), ("名字",)), ("message", ("alarm",), ("系统提示",)),
+                                ("confirmed", ("confirmed",), ("已确认",))):
+            if key not in columns and (first in ids or any(w.casefold() in title.casefold() for w in words)):
                 columns[key] = i
+    by_header = {"vpu", "date", "name", "message"} <= columns.keys()
     for row in rows:
         cells = row.get("cells", []) if isinstance(row, dict) else list(row)
-        date_at = next((i for i, c in enumerate(cells) if DATE_RE.search(c)), None)
-        if date_at is None:  # "没有数据" and other non-alert rows
+        date_at = next((i for i, c in enumerate(cells) if DATE_RE.search(c) or DAY_FIRST_RE.search(c)), None)
+        if by_header and len(cells) == len(header):
+            if not any(cells[columns[k]].strip() for k in ("vpu", "date", "message")):
+                continue
+        elif date_at is None:  # "没有数据" and other non-alert rows
             continue
-        if len(cells) == len(header) and {"vpu", "date", "name", "message"} <= columns.keys() \
-                and columns["date"] == date_at:
+        if by_header and len(cells) == len(header):
             get = lambda k: cells[columns[k]].strip() if k in columns else ""  # noqa: E731
             alert = Alert(get("vpu"), iso_date(get("date")), get("name"), get("message"), get("confirmed"))
         else:
@@ -240,8 +263,8 @@ def _login(page, settings: Settings, log) -> str:
 
 def _table_ready(page, timeout: int) -> bool:
     try:
-        page.wait_for_function("() => [...document.querySelectorAll('table')].some("
-                               "t => /系统提示/.test((t.tHead || t).textContent || ''))", timeout=timeout)
+        page.wait_for_function("() => document.querySelector('#active table') || [...document.querySelectorAll('table')]"
+                               ".some(t => /系统提示/.test((t.tHead || t).textContent || ''))", timeout=timeout)
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -331,7 +354,7 @@ def read_alerts(page, log=None) -> list[Alert]:
     return alerts
 
 
-def click_delete(page) -> None:
+def _delete_button(page):
     buttons = page.locator(DELETE_BUTTON)
     visible = [buttons.nth(i) for i in range(buttons.count()) if buttons.nth(i).is_visible()]
     if not visible:  # an older or newer page: the visible 删除系统警报 while 有效 is shown
@@ -339,7 +362,84 @@ def click_delete(page) -> None:
         visible = [named.nth(i) for i in range(named.count()) if named.nth(i).is_visible()]
         if len(visible) != 1:
             raise DownloadError(f"页面上没有找到“{DELETE_TEXT}”按钮。")
-    visible[0].click()
+    return visible[0]
+
+
+def _enabled(button) -> bool:
+    return bool(button.evaluate(
+        "b => !(b.disabled || b.hasAttribute('disabled') || b.getAttribute('aria-disabled') === 'true'"
+        " || b.classList.contains('disabled'))"))
+
+
+def _answer_confirm_box(page, log) -> None:
+    """A page's own confirm box, if one opens (the browser's confirm() is accepted by the dialog handler)."""
+    for _ in range(6):
+        page.wait_for_timeout(300)
+        for text in CONFIRM_TEXTS:
+            box = page.locator(
+                "xpath=//*[contains(@class,'modal') or contains(@class,'dialog') or @role='dialog']"
+                f"//*[self::button or self::a][normalize-space(.)='{text}']")
+            shown = [box.nth(i) for i in range(box.count()) if box.nth(i).is_visible()]
+            if shown:
+                log(f"确认框：点“{text}”")
+                shown[0].click()
+                page.wait_for_timeout(800)
+                return
+
+
+def click_delete(page, log=print) -> bool:
+    """Click 删除系统警报 of the 有效 tab. False when the button is disabled."""
+    button = _delete_button(page)
+    if not _enabled(button):
+        return False
+    button.click()
+    _answer_confirm_box(page, log)
+    return True
+
+
+def confirm_all(page, log=print) -> bool:
+    """Tick every alert (the header box) and choose 多项操作 > 确认. Some sites only let
+    alerts be deleted once they are confirmed."""
+    pane = page.locator(ACTIVE_PANE)
+    header_box = pane.locator("thead input[type=checkbox], thead data-table-header-selector input").first
+    try:
+        if not header_box.count():
+            return False
+        if not header_box.is_checked():
+            try:
+                header_box.check(timeout=3_000)
+            except Exception:  # noqa: BLE001 - a styled checkbox
+                header_box.click(force=True, timeout=3_000)
+        pane.locator(".dropdown-toggle").first.click(timeout=3_000)
+        item = pane.locator(CONFIRM_ITEM)
+        item.first.wait_for(state="visible", timeout=3_000)
+        item.first.click()
+    except Exception:  # noqa: BLE001
+        return False
+    _answer_confirm_box(page, log)
+    page.wait_for_timeout(1_500)
+    return True
+
+
+def _reload(page) -> None:
+    page.reload()
+    _table_ready(page, 15_000)
+    _active_tab(page)
+
+
+def _still_there(now: list[Alert], before: list[Alert]) -> list[Alert]:
+    idents = {a.ident for a in now}
+    return [a for a in before if a.ident in idents]
+
+
+def _save_page(page, log) -> None:
+    try:
+        debug = config_path().with_name("系统关注-出错页面.html")
+        debug.parent.mkdir(parents=True, exist_ok=True)
+        debug.write_text(page.content(), encoding="utf-8")
+        log(f"一条也没删掉。当时的网页已保存到 {debug}，可以发给开发者排查。")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def run_alerts(settings: Settings, log, site: str = "", delete: bool = True, alerts_url: str = "",
@@ -374,13 +474,21 @@ def run_alerts(settings: Settings, log, site: str = "", delete: bool = True, ale
             log(f"有效的系统关注：{len(alerts)} 条。" if alerts else "没有系统关注。")
             left = alerts
             if alerts and delete and not (stop_event is not None and stop_event.is_set()):
-                click_delete(page)
-                page.wait_for_timeout(1_500)
-                page.reload()
-                _table_ready(page, 15_000)
-                _active_tab(page)
-                left = [a for a in read_alerts(page, log) if a in alerts]
-            gone = [a for a in alerts if a not in left]
+                clicked = click_delete(page, log)
+                if clicked:
+                    page.wait_for_timeout(1_500)
+                    _reload(page)
+                    left = _still_there(read_alerts(page, log), alerts)
+                if left and any(not a.confirmed for a in left):
+                    # Newer sites (Velos 2024) only delete confirmed alerts: confirm them all, then delete.
+                    log("“删除系统警报”不可用或没有删掉，先全选“确认”，再删除。")
+                    if confirm_all(page, log) and click_delete(page, log):
+                        page.wait_for_timeout(1_500)
+                        _reload(page)
+                        left = _still_there(read_alerts(page, log), alerts)
+                if len(left) == len(alerts):
+                    _save_page(page, log)
+            gone = [a for a in alerts if a.ident not in {b.ident for b in left}]
             new = record(gone, site, deleted=True, path=history) + record(left, site, deleted=False, path=history)
             result["new"], result["deleted"], result["left"] = len(new), len(gone), len(left)
             for a in alerts:

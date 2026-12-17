@@ -79,7 +79,9 @@ def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
     assert rows[0]["已确认"] == "是" and rows[0]["日期"] == "2026-12-16 20:16"
     assert rows[1]["系统提示"] == "输出[1]: 低电流" and rows[1]["名字"] == "6栋测定站06"
     if user == "test3":
-        assert "“删除系统警报”不可用或没有删掉，先全选“确认”，再删除。" in messages and "确认框：点“确定”" in messages
+        assert "“删除系统警报”不可用，先全选“确认”，再删除。" in messages and "确认框：点“确定”" in messages
+    else:  # the button works: nothing is confirmed, the alert that cannot be deleted stays unconfirmed
+        assert not any("先全选“确认”" in m for m in messages) and rows[-1]["已确认"] == ""
     again = run_alerts(settings, messages.append, site="一场", history=history)
     assert (again["seen"], again["new"], again["deleted"]) == (1, 0, 0), messages
     assert "历史被删除" not in history.read_text(encoding="utf-8-sig")

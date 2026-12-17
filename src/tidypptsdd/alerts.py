@@ -432,12 +432,12 @@ def _still_there(now: list[Alert], before: list[Alert]) -> list[Alert]:
     return [a for a in before if a.ident in idents]
 
 
-def _save_page(page, log) -> None:
+def _save_page(page, log, why: str) -> None:
     try:
         debug = config_path().with_name("系统关注-出错页面.html")
         debug.parent.mkdir(parents=True, exist_ok=True)
         debug.write_text(page.content(), encoding="utf-8")
-        log(f"一条也没删掉。当时的网页已保存到 {debug}，可以发给开发者排查。")
+        log(f"{why}当时的网页已保存到 {debug}，可以发给开发者排查。")
     except Exception:  # noqa: BLE001
         pass
 
@@ -475,19 +475,18 @@ def run_alerts(settings: Settings, log, site: str = "", delete: bool = True, ale
             left = alerts
             if alerts and delete and not (stop_event is not None and stop_event.is_set()):
                 clicked = click_delete(page, log)
+                if not clicked and any(not a.confirmed for a in alerts):
+                    # The button is disabled until the alerts are confirmed (Velos 2024):
+                    # confirm them all, then delete. Never done while the button can be used,
+                    # so a site where deleting works (Velos 2020) is not changed otherwise.
+                    log("“删除系统警报”不可用，先全选“确认”，再删除。")
+                    clicked = confirm_all(page, log) and click_delete(page, log)
                 if clicked:
                     page.wait_for_timeout(1_500)
                     _reload(page)
                     left = _still_there(read_alerts(page, log), alerts)
-                if left and any(not a.confirmed for a in left):
-                    # Newer sites (Velos 2024) only delete confirmed alerts: confirm them all, then delete.
-                    log("“删除系统警报”不可用或没有删掉，先全选“确认”，再删除。")
-                    if confirm_all(page, log) and click_delete(page, log):
-                        page.wait_for_timeout(1_500)
-                        _reload(page)
-                        left = _still_there(read_alerts(page, log), alerts)
-                if len(left) == len(alerts):
-                    _save_page(page, log)
+                else:
+                    _save_page(page, log, "“删除系统警报”按钮不可用，没有删除。")
             gone = [a for a in alerts if a.ident not in {b.ident for b in left}]
             new = record(gone, site, deleted=True, path=history) + record(left, site, deleted=False, path=history)
             result["new"], result["deleted"], result["left"] = len(new), len(gone), len(left)
@@ -497,7 +496,7 @@ def run_alerts(settings: Settings, log, site: str = "", delete: bool = True, ale
             if gone:
                 log(f"✓ 已删除 {len(gone)} 条。")
             if left and delete:
-                log(f"还有 {len(left)} 条删不掉（网站不允许删除），不用处理。")
+                log(f"还有 {len(left)} 条删不掉：网站不允许删除（通常是故障还没排除，排除后才能删），不用处理。")
         except Exception:
             if alerts and not result["new"]:  # keep what was seen
                 try:

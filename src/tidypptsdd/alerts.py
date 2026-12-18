@@ -173,6 +173,53 @@ def history_path() -> Path:
     return config_path().with_name("系统关注历史.csv")
 
 
+# One row per check: when, which site, how it was started, what it found and deleted.
+RUN_FIELDS = ("开始时间", "站点", "方式", "有效", "新记录", "删除", "未删除", "结果", "用时(秒)")
+
+
+def runs_path() -> Path:
+    return config_path().with_name("系统关注运行记录.csv")
+
+
+def record_run(site: str, mode: str, started: dt.datetime, result: dict | None = None, error: str = "",
+               path: Path | None = None) -> None:
+    path = path or runs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    first = not path.exists() or path.stat().st_size == 0
+    seconds = round((dt.datetime.now() - started).total_seconds())
+    r = result or {}
+    if error:
+        outcome = "出错：" + error.strip().splitlines()[0][:120]
+    elif mode == "只检查":
+        outcome = "只检查，没有删除"
+    elif r.get("left") and r.get("deleted"):
+        outcome = "删除了能删的，其余删不掉"
+    elif r.get("deleted"):
+        outcome = "全部删除"
+    elif r.get("seen"):
+        outcome = "只剩删不掉的"
+    else:
+        outcome = "没有警报"
+    with open(path, "a", encoding="utf-8-sig" if first else "utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        if first:
+            writer.writerow(RUN_FIELDS)
+        writer.writerow((f"{started:%Y-%m-%d %H:%M:%S}", site, mode, r.get("seen", ""), r.get("new", ""),
+                         r.get("deleted", ""), r.get("left", ""), outcome, seconds))
+
+
+def read_runs(path: Path | None = None, site: str | None = None) -> list[dict]:
+    """Runs, newest first."""
+    try:
+        with open(path or runs_path(), encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError:
+        return []
+    if site:
+        rows = [r for r in rows if r.get("站点") == site]
+    return rows[::-1]
+
+
 def read_history(path: Path | None = None) -> list[dict]:
     path = path or history_path()
     try:
@@ -205,6 +252,81 @@ def record(alerts: list[Alert], site: str, deleted: bool, path: Path | None = No
             writer.writerow((now, site, a.vpu, a.date, a.name, a.message, a.part, a.kind, a.confirmed,
                              "是" if deleted else "否"))
     return new
+
+
+def _when(text: str) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(iso_date(text or "")[:16])
+    except ValueError:
+        return None
+
+
+def repeated_alerts(rows: list[dict], site: str | None = None, now: dt.datetime | None = None,
+                    minutes: int = 60, count: int = 3, hours: int = 24) -> list[dict]:
+    """Stations with `count` or more alerts within `minutes`, in the last `hours`: usually a real
+    fault at the station, which deleting the alerts does not fix. Most alerts first."""
+    now = now or dt.datetime.now()
+    since = now - dt.timedelta(hours=hours)
+    times: dict = defaultdict(list)
+    kinds: dict = defaultdict(Counter)
+    for r in rows:
+        if site and r.get("站点") != site:
+            continue
+        when = _when(r.get("日期", ""))
+        if when is None or when < since or when > now + dt.timedelta(minutes=5):
+            continue
+        station = r.get("名字") or "（未知）"
+        times[station].append(when)
+        kinds[station][r.get("类型") or r.get("系统提示") or ""] += 1
+    found = []
+    for station, stamps in times.items():
+        stamps.sort()
+        best, start = 0, 0
+        for end in range(len(stamps)):
+            while stamps[end] - stamps[start] > dt.timedelta(minutes=minutes):
+                start += 1
+            best = max(best, end - start + 1)
+        if best >= count:
+            found.append({"名字": station, "次数": best, "最近一次": f"{stamps[-1]:%Y-%m-%d %H:%M}",
+                          "类型": kinds[station].most_common(1)[0][0]})
+    return sorted(found, key=lambda f: (-f["次数"], f["名字"]))
+
+
+def daily_summary(runs: list[dict], rows: list[dict], site: str | None = None, days: int = 60) -> list[dict]:
+    """One line a day, newest first: checks, errors, alerts deleted, alerts seen, the most common
+    type and station of the day."""
+    per_day: dict = defaultdict(lambda: {"检查次数": 0, "出错": 0, "删除": 0, "警报": 0,
+                                         "kinds": Counter(), "stations": Counter()})
+    for r in runs:
+        if site and r.get("站点") != site:
+            continue
+        day = (r.get("开始时间") or "")[:10]
+        if not day:
+            continue
+        d = per_day[day]
+        d["检查次数"] += 1
+        d["出错"] += (r.get("结果") or "").startswith("出错")
+        d["删除"] += int(r.get("删除") or 0)
+    for r in rows:
+        if site and r.get("站点") != site:
+            continue
+        when = _when(r.get("日期", ""))
+        if when is None:
+            continue
+        d = per_day[when.date().isoformat()]
+        d["警报"] += 1
+        d["kinds"][r.get("类型") or r.get("系统提示") or "（未知）"] += 1
+        d["stations"][r.get("名字") or "（未知）"] += 1
+    out = []
+    for day in sorted(per_day, reverse=True)[:days]:
+        d = per_day[day]
+        kind = d["kinds"].most_common(1)
+        station = d["stations"].most_common(1)
+        out.append({"日期": day, "检查次数": d["检查次数"], "删除": d["删除"], "警报": d["警报"],
+                    "最多的类型": f"{kind[0][0]}（{kind[0][1]} 次）" if kind else "",
+                    "最常报警的测定站": f"{station[0][0]}（{station[0][1]} 次）" if station else "",
+                    "出错": d["出错"]})
+    return out
 
 
 def statistics(rows: list[dict], site: str | None = None) -> dict:
@@ -456,7 +578,29 @@ def _save_page(page, log, why: str) -> None:
 
 
 def run_alerts(settings: Settings, log, site: str = "", delete: bool = True, alerts_url: str = "",
-               history: Path | None = None, stop_event: threading.Event | None = None) -> dict:
+               history: Path | None = None, stop_event: threading.Event | None = None,
+               mode: str = "", runs: Path | None = None) -> dict:
+    """_run_alerts, and a row in 系统关注运行记录.csv however it ends. mode: 定时, 手动, 命令行…"""
+    started = dt.datetime.now()
+    site_name = site or settings.url
+    mode = mode or ("手动" if delete else "只检查")
+    try:
+        result = _run_alerts(settings, log, site, delete, alerts_url, history, stop_event)
+    except Exception as error:
+        try:
+            record_run(site_name, mode, started, error=str(error) or type(error).__name__, path=runs)
+        except OSError:
+            pass
+        raise
+    try:
+        record_run(site_name, mode, started, result, path=runs)
+    except OSError:
+        pass
+    return result
+
+
+def _run_alerts(settings: Settings, log, site: str = "", delete: bool = True, alerts_url: str = "",
+                history: Path | None = None, stop_event: threading.Event | None = None) -> dict:
     """Log in, read every 有效 alert, delete them (删除系统警报), and record them in the history
     with whether they were deleted. Some alerts cannot be deleted; they stay and are left alone.
     Returns {seen, new, deleted, left, alerts}."""

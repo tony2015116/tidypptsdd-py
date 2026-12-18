@@ -97,6 +97,7 @@ def alerts_command(args) -> int:
             return 2
         try:
             result = run_alerts(settings, log, site=profile.name, delete=not args.keep,
+                                mode="只检查" if args.keep else "定时" if args.log else "命令行",
                                 alerts_url=config.alert_urls.get(profile.name, ""))
         except (ValueError, DownloadError) as error:
             log(f"错误：{error}")

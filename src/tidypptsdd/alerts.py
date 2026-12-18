@@ -173,6 +173,53 @@ def history_path() -> Path:
     return config_path().with_name("系统关注历史.csv")
 
 
+# One row per check: when, which site, how it was started, what it found and deleted.
+RUN_FIELDS = ("开始时间", "站点", "方式", "有效", "新记录", "删除", "未删除", "结果", "用时(秒)")
+
+
+def runs_path() -> Path:
+    return config_path().with_name("系统关注运行记录.csv")
+
+
+def record_run(site: str, mode: str, started: dt.datetime, result: dict | None = None, error: str = "",
+               path: Path | None = None) -> None:
+    path = path or runs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    first = not path.exists() or path.stat().st_size == 0
+    seconds = round((dt.datetime.now() - started).total_seconds())
+    r = result or {}
+    if error:
+        outcome = "出错：" + error.strip().splitlines()[0][:120]
+    elif mode == "只检查":
+        outcome = "只检查，没有删除"
+    elif r.get("left") and r.get("deleted"):
+        outcome = "删除了能删的，其余删不掉"
+    elif r.get("deleted"):
+        outcome = "全部删除"
+    elif r.get("seen"):
+        outcome = "只剩删不掉的"
+    else:
+        outcome = "没有警报"
+    with open(path, "a", encoding="utf-8-sig" if first else "utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        if first:
+            writer.writerow(RUN_FIELDS)
+        writer.writerow((f"{started:%Y-%m-%d %H:%M:%S}", site, mode, r.get("seen", ""), r.get("new", ""),
+                         r.get("deleted", ""), r.get("left", ""), outcome, seconds))
+
+
+def read_runs(path: Path | None = None, site: str | None = None) -> list[dict]:
+    """Runs, newest first."""
+    try:
+        with open(path or runs_path(), encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError:
+        return []
+    if site:
+        rows = [r for r in rows if r.get("站点") == site]
+    return rows[::-1]
+
+
 def read_history(path: Path | None = None) -> list[dict]:
     path = path or history_path()
     try:
@@ -456,7 +503,29 @@ def _save_page(page, log, why: str) -> None:
 
 
 def run_alerts(settings: Settings, log, site: str = "", delete: bool = True, alerts_url: str = "",
-               history: Path | None = None, stop_event: threading.Event | None = None) -> dict:
+               history: Path | None = None, stop_event: threading.Event | None = None,
+               mode: str = "", runs: Path | None = None) -> dict:
+    """_run_alerts, and a row in 系统关注运行记录.csv however it ends. mode: 定时, 手动, 命令行…"""
+    started = dt.datetime.now()
+    site_name = site or settings.url
+    mode = mode or ("手动" if delete else "只检查")
+    try:
+        result = _run_alerts(settings, log, site, delete, alerts_url, history, stop_event)
+    except Exception as error:
+        try:
+            record_run(site_name, mode, started, error=str(error) or type(error).__name__, path=runs)
+        except OSError:
+            pass
+        raise
+    try:
+        record_run(site_name, mode, started, result, path=runs)
+    except OSError:
+        pass
+    return result
+
+
+def _run_alerts(settings: Settings, log, site: str = "", delete: bool = True, alerts_url: str = "",
+                history: Path | None = None, stop_event: threading.Event | None = None) -> dict:
     """Log in, read every 有效 alert, delete them (删除系统警报), and record them in the history
     with whether they were deleted. Some alerts cannot be deleted; they stay and are left alone.
     Returns {seen, new, deleted, left, alerts}."""

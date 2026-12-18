@@ -67,7 +67,7 @@ def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
     history = tmp_path / "h.csv"
     messages = []
     try:
-        result = run_alerts(settings, messages.append, site="一场", history=history)
+        result = run_alerts(settings, messages.append, site="一场", history=history, runs=tmp_path / "runs.csv")
     except DownloadError as error:
         if "无法启动" in str(error):
             pytest.skip(f"{settings.browser} is not installed")
@@ -82,7 +82,10 @@ def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
         assert "“删除系统警报”不可用，先全选“确认”，再删除。" in messages and "确认框：点“确定”" in messages
     else:  # the button works: nothing is confirmed, the alert that cannot be deleted stays unconfirmed
         assert not any("先全选“确认”" in m for m in messages) and rows[-1]["已确认"] == ""
-    again = run_alerts(settings, messages.append, site="一场", history=history)
+    again = run_alerts(settings, messages.append, site="一场", history=history, runs=tmp_path / "runs.csv")
+    from tidypptsdd.alerts import read_runs
+
+    assert [r["删除"] for r in read_runs(tmp_path / "runs.csv")] == ["0", "5"]
     assert (again["seen"], again["new"], again["deleted"]) == (1, 0, 0), messages
     assert "历史被删除" not in history.read_text(encoding="utf-8-sig")
 
@@ -111,3 +114,18 @@ def test_cli_alerts(site, tmp_path, monkeypatch):  # noqa: F811
         pytest.skip("browser is not installed")
     assert code == 0 and "系统关注 6 条，新记录 6 条，已删除 0 条，未删除 6 条" in log, log
     assert len(read_history(tmp_path / "tidypptsdd" / "系统关注历史.csv")) == 6
+
+
+def test_run_records(tmp_path):
+    import datetime as dt
+
+    from tidypptsdd.alerts import read_runs, record_run
+
+    path = tmp_path / "runs.csv"
+    start = dt.datetime(2026, 12, 18, 8, 0)
+    record_run("一场", "定时", start, {"seen": 4, "new": 2, "deleted": 2, "left": 2}, path=path)
+    record_run("一场", "定时", start, {"seen": 0, "new": 0, "deleted": 0, "left": 0}, path=path)
+    record_run("二场", "手动", start, error="登录失败，请检查网址、用户名和密码。", path=path)
+    rows = read_runs(path)
+    assert [r["结果"] for r in rows] == ["出错：登录失败，请检查网址、用户名和密码。", "没有警报", "删除了能删的，其余删不掉"]
+    assert [r["删除"] for r in read_runs(path, site="一场")] == ["0", "2"]

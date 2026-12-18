@@ -815,7 +815,7 @@ class AlertPanel:
         self.on_button.pack(side="left", padx=(12, 0))
         self.off_button = ttk.Button(row, text="关闭定时", command=self.schedule_off)
         self.off_button.pack(side="left", padx=8)
-        ttk.Button(row, text="查看日志", command=self.show_log).pack(side="left")
+        ttk.Button(row, text="所有定时任务…", command=self.manage_tasks).pack(side="left")
         ttk.Label(timer, textvariable=self.task_text, style="Muted.TLabel").pack(side="bottom", anchor="w",
                                                                                  pady=(8, 0), before=row)
         if os.name != "nt":
@@ -921,7 +921,13 @@ class AlertPanel:
         from .alerts import read_history, statistics
 
         entry = next((s for s in self.config.alert_schedules if s.get("name") == self.task_name()), None)
-        self.task_text.set(f"状态：已开启，每 {entry.get('minutes')} 分钟一次。{self.last_run()}" if entry else "状态：未开启")
+        from .alerts import read_runs
+
+        today = [r for r in read_runs(site=self.profile.get().strip())
+                 if r.get("开始时间", "").startswith(dt.date.today().isoformat())]
+        deleted = sum(int(r.get("删除") or 0) for r in today)
+        status = f"状态：已开启，每 {entry.get('minutes')} 分钟一次。" if entry else "状态：未开启。"
+        self.task_text.set(status + (f"今天检查 {len(today)} 次，删除 {deleted} 条。" if today else "") + self.last_run())
 
         rows = read_history()
         stats = statistics(rows, self.profile.get().strip())
@@ -1046,6 +1052,9 @@ class AlertPanel:
         self.refresh()
         self.append("已关闭定时删除。")
 
+    def manage_tasks(self):
+        return AlertTaskDialog(self)
+
     def show_log(self):
         from tkinter import messagebox
 
@@ -1067,6 +1076,238 @@ class AlertPanel:
             open_path(path)
         else:
             messagebox.showinfo("没有历史", "还没有记录过系统关注。", parent=self.win)
+
+
+class AlertTaskDialog:
+    """All 系统关注 tasks (one per site): interval, next and last run, the last result; below,
+    every run of the chosen site: when, how it was started, how many alerts it found and deleted."""
+
+    COLUMNS = (("站点", 90), ("间隔", 80), ("浏览器", 60), ("下次运行", 125), ("上次运行", 125), ("上次结果", 150))
+    RUN_COLUMNS = (("开始时间", 140), ("方式", 55), ("有效", 45), ("删除", 45), ("未删除", 55), ("结果", 150),
+                   ("用时(秒)", 60))
+
+    def __init__(self, panel: "AlertPanel"):
+        tk, ttk = panel.app.tk, panel.app.ttk
+        self.panel, self.app, self.config = panel, panel.app, panel.config
+        self.win = win = tk.Toplevel(self.app.root)
+        win.title("系统关注：所有定时任务")
+        win.transient(self.app.root)
+        win.geometry("820x600")
+        win.minsize(720, 520)
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(3, weight=1)
+
+        self.tree = ttk.Treeview(frame, columns=[c[0] for c in self.COLUMNS], show="headings", height=4,
+                                 selectmode="browse")
+        for key, width in self.COLUMNS:
+            self.tree.heading(key, text=key)
+            self.tree.column(key, width=width, anchor="w", stretch=key == "上次结果")
+        self.tree.tag_configure("bad", foreground="#c42b1c")
+        self.tree.tag_configure("good", foreground="#0f7b0f")
+        self.tree.grid(row=0, column=0, sticky="ew")
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show())
+
+        edit = ttk.Frame(frame)
+        edit.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.minutes = tk.StringVar()
+        self.browser = tk.StringVar()
+        ttk.Label(edit, text="间隔 每").pack(side="left")
+        ttk.Entry(edit, textvariable=self.minutes, width=5).pack(side="left", padx=4)
+        ttk.Label(edit, text="分钟").pack(side="left")
+        ttk.Label(edit, text="浏览器").pack(side="left", padx=(16, 4))
+        ttk.Combobox(edit, textvariable=self.browser, values=["Edge", "Chrome"], state="readonly",
+                     width=8).pack(side="left")
+        for text, command in (("保存修改", self.save), ("立即运行", self.run_now), ("查看日志", self.show_log),
+                              ("删除", self.delete)):
+            ttk.Button(edit, text=text, command=command).pack(side="left", padx=(8, 0))
+
+        head = ttk.Frame(frame)
+        head.grid(row=2, column=0, sticky="ew", pady=(14, 4))
+        self.runs_title = tk.StringVar(value="运行记录")
+        self.runs_summary = tk.StringVar()
+        ttk.Label(head, textvariable=self.runs_title, style="Section.TLabel").pack(side="left")
+        ttk.Label(head, textvariable=self.runs_summary, style="Muted.TLabel").pack(side="left", padx=(10, 0))
+        runs = ttk.Frame(frame)
+        runs.grid(row=3, column=0, sticky="nsew")
+        runs.columnconfigure(0, weight=1)
+        runs.rowconfigure(0, weight=1)
+        self.runs = ttk.Treeview(runs, columns=[c[0] for c in self.RUN_COLUMNS], show="headings")
+        for key, width in self.RUN_COLUMNS:
+            self.runs.heading(key, text=key)
+            self.runs.column(key, width=width, anchor="w", stretch=key == "结果")
+        self.runs.tag_configure("bad", foreground="#c42b1c")
+        self.runs.tag_configure("good", foreground="#0f7b0f")
+        self.runs.tag_configure("muted", foreground="#8a8a8a")
+        self.runs.grid(row=0, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(runs, command=self.runs.yview)
+        self.runs.configure(yscrollcommand=bar.set)
+        bar.grid(row=0, column=1, sticky="ns")
+
+        bottom = ttk.Frame(frame)
+        bottom.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        ttk.Button(bottom, text="打开运行记录文件", command=self.open_runs).pack(side="left")
+        ttk.Button(bottom, text="刷新", command=self.reload).pack(side="left", padx=8)
+        ttk.Button(bottom, text="关闭", command=win.destroy).pack(side="right")
+        self.status_request = 0
+        self.reload()
+
+    def selected(self):
+        chosen = self.tree.selection()
+        return next((s for s in self.config.alert_schedules if s.get("name") == (chosen[0] if chosen else None)),
+                    None)
+
+    def reload(self, status: dict | None = None):
+        if status is None:
+            self.fill(None)
+            self.status_request += 1
+            request = self.status_request
+
+            def ask():
+                from . import schedule
+
+                result = schedule.task_status()
+                self.win.after(0, lambda: self.fill(result) if request == self.status_request and
+                               self.win.winfo_exists() else None)
+
+            threading.Thread(target=ask, daemon=True).start()
+        else:
+            self.fill(status)
+
+    def fill(self, status: dict | None):
+        from .alerts import read_runs
+
+        keep = self.tree.selection()
+        self.tree.delete(*self.tree.get_children())
+        for entry in self.config.alert_schedules:
+            info = (status or {}).get(entry["name"], {})
+            last = next(iter(read_runs(site=entry.get("profile"))), {})
+            result = last.get("结果", "还没运行过")
+            if last.get("删除"):
+                result += f"（删除 {last['删除']} 条）" if last["删除"] != "0" else ""
+            tag = "bad" if result.startswith("出错") or (status is not None and os.name == "nt" and not info) \
+                else "good" if last else ""
+            if status is not None and os.name == "nt" and not info:
+                result = "Windows 中没有这个任务"
+            self.tree.insert("", "end", iid=entry["name"], tags=(tag,), values=(
+                entry.get("profile", ""), f"每 {entry.get('minutes')} 分钟",
+                "Chrome" if entry.get("browser") == "chrome" else "Edge",
+                info.get("next", "读取中…" if status is None else ""),
+                info.get("last") or last.get("开始时间", "")[:16], result))
+        target = keep[0] if keep and self.tree.exists(keep[0]) else next(iter(self.tree.get_children()), None)
+        if target:
+            self.tree.selection_set(target)
+        else:
+            self.show()
+
+    def show(self):
+        from .alerts import read_runs
+
+        entry = self.selected()
+        self.minutes.set(str((entry or {}).get("minutes", "")))
+        self.browser.set("Chrome" if (entry or {}).get("browser") == "chrome" else "Edge" if entry else "")
+        site = (entry or {}).get("profile", "")
+        self.runs.delete(*self.runs.get_children())
+        rows = read_runs(site=site) if entry else []
+        self.runs_title.set(f"运行记录：{site}" if entry else "运行记录（还没有定时任务）")
+        today = [r for r in rows if r.get("开始时间", "").startswith(dt.date.today().isoformat())]
+        self.runs_summary.set(f"共 {len(rows)} 次；今天 {len(today)} 次，删除 "
+                              f"{sum(int(r.get('删除') or 0) for r in today)} 条" if rows else "")
+        for r in rows[:500]:
+            outcome = r.get("结果", "")
+            tag = "bad" if outcome.startswith("出错") else "good" if r.get("删除") not in ("", "0") else "muted"
+            self.runs.insert("", "end", tags=(tag,), values=[r.get(k, "") for k, _ in self.RUN_COLUMNS])
+
+    def save(self):
+        from tkinter import messagebox
+
+        from . import schedule
+
+        entry = self.selected()
+        if not entry:
+            return
+        try:
+            minutes = int(self.minutes.get().strip())
+            browser = "chrome" if self.browser.get() == "Chrome" else "edge"
+            schedule.schedule_every(entry["name"], minutes, ["--profile", entry["profile"], "--browser", browser])
+            self.config.set_alert_schedule({**entry, "minutes": minutes, "browser": browser})
+            self.config.save()
+        except (ValueError, RuntimeError, OSError) as error:
+            messagebox.showwarning("没有保存", str(error), parent=self.win)
+            return
+        self.reload()
+        self.panel.refresh()
+
+    def run_now(self):
+        """Start the real task now; the list is read again when its log says it is done."""
+        from tkinter import messagebox
+
+        from . import schedule
+        from .cli import log_path
+
+        entry = self.selected()
+        if not entry:
+            return
+        log = log_path(entry["name"])
+        try:
+            log.unlink(missing_ok=True)
+            schedule.run_now(entry["name"])
+        except (RuntimeError, OSError) as error:
+            messagebox.showwarning("没有运行", str(error), parent=self.win)
+            return
+        self.runs_summary.set("正在运行…")
+        waited = {"s": 0}
+
+        def poll():
+            try:
+                text = log.read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            if any(w in text for w in ("完成。", "错误：")) or waited["s"] > 180:
+                self.reload()
+                self.panel.refresh()
+                return
+            waited["s"] += 1
+            self.win.after(1000, poll)
+
+        self.win.after(1000, poll)
+
+    def show_log(self):
+        from tkinter import messagebox
+
+        from .cli import log_path
+
+        entry = self.selected()
+        path = log_path(entry["name"]) if entry else None
+        if path and path.exists():
+            open_path(path)
+        else:
+            messagebox.showinfo("没有日志", "这个定时任务还没有运行过。", parent=self.win)
+
+    def delete(self):
+        from tkinter import messagebox
+
+        from . import schedule
+
+        entry = self.selected()
+        if not entry or not messagebox.askyesno("删除定时任务", f"删除定时任务“{entry['name']}”？", parent=self.win):
+            return
+        schedule.unschedule(entry["name"])
+        self.config.remove_alert_schedule(entry["name"])
+        self.config.save()
+        self.reload()
+        self.panel.refresh()
+
+    def open_runs(self):
+        from tkinter import messagebox
+
+        from .alerts import runs_path
+
+        if runs_path().exists():
+            open_path(runs_path())
+        else:
+            messagebox.showinfo("没有记录", "还没有运行过。", parent=self.win)
 
 
 class GroupDialog:

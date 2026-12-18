@@ -766,6 +766,8 @@ class AlertPanel:
     KIND_COLUMNS = (("类型", 260), ("次数", 60), ("测定站数", 70), ("最近一次", 130))
     STATION_COLUMNS = (("名字", 160), ("次数", 60), ("最常见类型", 240), ("最近一次", 130))
     RECENT_COLUMNS = (("日期", 125), ("VPU", 70), ("名字", 110), ("系统提示", 300), ("已删除", 50))
+    DAY_COLUMNS = (("日期", 90), ("检查次数", 65), ("删除", 50), ("警报", 50), ("最多的类型", 190),
+                   ("最常报警的测定站", 150), ("出错", 45))
 
     def __init__(self, app: App, parent):
         tk, ttk = app.tk, app.ttk
@@ -824,14 +826,18 @@ class AlertPanel:
         stats = ttk.Frame(frame)
         stats.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
         stats.columnconfigure(0, weight=1)
-        stats.rowconfigure(1, weight=1)
+        stats.rowconfigure(2, weight=1)
         head = ttk.Frame(stats)
         head.grid(row=0, column=0, sticky="ew")
         ttk.Label(head, text="历史统计", style="Section.TLabel").pack(side="left")
         ttk.Label(head, textvariable=self.summary, style="Muted.TLabel").pack(side="left", padx=(10, 0))
         ttk.Button(head, text="刷新", command=self.refresh).pack(side="right")
         tabs = ttk.Notebook(stats)
-        tabs.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
+        tabs.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
+        self.warning = tk.StringVar()
+        self.warning_label = ttk.Label(stats, textvariable=self.warning, style="Alert.TLabel", wraplength=730,
+                                       justify="left")
+        self.day_tree = self._tree(tabs, "每日汇总", self.DAY_COLUMNS)
         self.kind_tree = self._tree(tabs, "按警报类型", self.KIND_COLUMNS)
         self.station_tree = self._tree(tabs, "按测定站", self.STATION_COLUMNS)
         self.recent_tree = self._tree(tabs, "全部记录", self.RECENT_COLUMNS)
@@ -865,7 +871,8 @@ class AlertPanel:
         tree = ttk.Treeview(holder, columns=[c[0] for c in columns], show="headings", height=8)
         for key, width in columns:
             tree.heading(key, text=key)
-            tree.column(key, width=width, anchor="w", stretch=key in ("类型", "最常见类型", "系统提示"))
+            tree.column(key, width=width, anchor="w", stretch=key in ("类型", "最常见类型", "系统提示", "最多的类型"))
+        tree.tag_configure("bad", foreground="#c42b1c")
         tree.grid(row=0, column=0, sticky="nsew")
         bar = ttk.Scrollbar(holder, command=tree.yview)
         tree.configure(yscrollcommand=bar.set)
@@ -929,8 +936,25 @@ class AlertPanel:
         status = f"状态：已开启，每 {entry.get('minutes')} 分钟一次。" if entry else "状态：未开启。"
         self.task_text.set(status + (f"今天检查 {len(today)} 次，删除 {deleted} 条。" if today else "") + self.last_run())
 
+        from .alerts import daily_summary, repeated_alerts
+
         rows = read_history()
-        stats = statistics(rows, self.profile.get().strip())
+        site = self.profile.get().strip()
+        stats = statistics(rows, site)
+        repeated = repeated_alerts(rows, site)
+        bad = {r["名字"] for r in repeated}
+        if repeated:
+            shown = "；".join(f"{r['名字']} {r['次数']} 次（{r['类型']}，最近 {r['最近一次'][5:]}）" for r in repeated[:4])
+            more = f" 等 {len(repeated)} 个测定站" if len(repeated) > 4 else ""
+            self.warning.set(f"⚠ 反复报警（24 小时内，同一测定站 1 小时内 3 次以上）：{shown}{more}。"
+                             "这通常是设备真有问题，删除警报解决不了，请到现场检查。")
+            self.warning_label.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        else:
+            self.warning.set("")
+            self.warning_label.grid_remove()
+        self.day_tree.delete(*self.day_tree.get_children())
+        for d in daily_summary(read_runs(), rows, site):
+            self.day_tree.insert("", "end", values=[d[k] for k, _ in self.DAY_COLUMNS])
         if stats["total"]:
             self.summary.set(f"累计 {stats['total']} 次，{len(stats['kinds'])} 种类型，"
                              f"{len(stats['stations'])} 个测定站；最近一次 {stats['last']}")
@@ -940,7 +964,8 @@ class AlertPanel:
                                   (self.station_tree, stats["stations"], self.STATION_COLUMNS)):
             tree.delete(*tree.get_children())
             for item in items:
-                tree.insert("", "end", values=[item[k] for k, _ in keys])
+                tree.insert("", "end", values=[item[k] for k, _ in keys],
+                            tags=("bad",) if tree is self.station_tree and item["名字"] in bad else ())
         self.recent_tree.delete(*self.recent_tree.get_children())
         mine = [r for r in rows if r.get("站点") == self.profile.get().strip()]
         for r in sorted(mine, key=lambda r: r.get("日期", ""), reverse=True):
@@ -1454,6 +1479,7 @@ def apply_style(root) -> tuple:
     style.configure("Hint.TLabel", foreground="#005fb8")
     style.configure("Section.TLabel", font=(ui, size, "bold"))
     style.configure("Small.TButton", padding=(4, 0))
+    style.configure("Alert.TLabel", foreground="#c42b1c")
     return (ui, size), (mono, size)
 
 

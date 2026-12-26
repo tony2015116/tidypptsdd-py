@@ -6,6 +6,8 @@
 tidypptsdd.exe run                                     下载昨天的数据（当前站点、栋号和保存文件夹）
 tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19 下载一段日期
 tidypptsdd.exe run --days-ago 2                        下载前天的数据
+tidypptsdd.exe run --start 2024-02-18 --again          已下载完整的也重新下载（默认跳过）
+tidypptsdd.exe run --catch-up 14                       下载昨天的，并补下之前 14 天里缺少的（默认 7，0 为不补）
 tidypptsdd.exe run --profile 二场 --locations batch1    指定站点和栋号/分组
 tidypptsdd.exe run --out D:\csv                        指定保存文件夹
 tidypptsdd.exe run --browser chrome                     指定浏览器

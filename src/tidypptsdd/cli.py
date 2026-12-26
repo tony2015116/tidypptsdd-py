@@ -3,6 +3,7 @@
     tidypptsdd.exe                       打开窗口
     tidypptsdd.exe run                   按窗口保存的设置下载昨天的数据（定时任务用的就是这个）
     tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19
+                                         已下载完整的会跳过，加 --again 则重新下载
     tidypptsdd.exe alerts --profile 一场  删除“维护 > 系统关注”里的警报并记入历史（每 N 分钟的定时任务用这个）
     tidypptsdd.exe selftest --out DIR    检查 exe 能否正常启动（打包后自测用）
 """
@@ -18,6 +19,8 @@ from pathlib import Path
 from ._version import __version__
 from .config import Config
 from .downloader import APP_TITLE, DownloadError, config_path, run_download
+
+CATCH_UP_DAYS = 7  # a daily download also fetches what is missing in the week before
 
 
 def log_path(name: str | None = None) -> Path:
@@ -36,6 +39,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--days-ago", type=int, default=1, help="下载几天前的数据，默认 1（昨天）")
     run.add_argument("--start", help="开始日期 YYYY-MM-DD（不填则用 --days-ago）")
     run.add_argument("--end", help="结束日期 YYYY-MM-DD")
+    run.add_argument("--catch-up", type=int, metavar="N",
+                     help=f"同时补下之前 N 天里缺少或不完整的文件（默认 {CATCH_UP_DAYS}；指定 --start 时默认 0）")
+    run.add_argument("--again", action="store_true", help="已下载完整的也重新下载")
     run.add_argument("--config", help="设置文件（默认是窗口保存的设置）")
     run.add_argument("--profile", help="站点名（默认是窗口里最后选的站点）")
     run.add_argument("--locations", help="栋号或分组，如 \"batch1 606\"（默认用保存的）")
@@ -128,6 +134,8 @@ def run_command(args) -> int:
     day = (dt.date.today() - dt.timedelta(days=args.days_ago)).isoformat()
     start = args.start or day
     settings = config.job(start, args.end or start, password=os.environ.get("NEDAP_PASSWORD") or None)
+    settings.again = args.again
+    settings.catch_up = max(0, args.catch_up) if args.catch_up is not None else 0 if args.start else CATCH_UP_DAYS
 
     # A windowed exe has no console, so the messages also go to a log file.
     path = log_path(args.log)

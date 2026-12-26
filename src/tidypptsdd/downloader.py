@@ -69,6 +69,8 @@ class Settings:
     headless: bool = False
     groups: dict = field(default_factory=dict)
     password: str = field(default="", repr=False)
+    again: bool = False  # download again what is already complete
+    catch_up: int = 0  # also fetch what is missing in this many days before date_start
 
 
 # --------------------------------------------------------------------------- saved password
@@ -180,8 +182,12 @@ def site_urls(url: str) -> dict[str, str]:
 # --------------------------------------------------------------------------- saving reports
 
 
-def report_is_empty(path: Path) -> bool:
-    """True when the CSV has only a header row. Raises if it is not a CSV (same rule as the R package)."""
+def read_report(path: Path) -> tuple[int, bool]:
+    """(data rows, cut off). Raises if it is not a CSV (same rule as the R package).
+
+    Cut off: the last row has fewer columns than every row before it, which is what a
+    download that stopped half way looks like. The header is not compared, because some
+    exports end it with an extra delimiter."""
     raw = path.read_bytes()
     if not raw:
         raise ValueError("下载的文件是空的。")
@@ -194,16 +200,101 @@ def report_is_empty(path: Path) -> bool:
     rows = [row for row in csv.reader(io.StringIO(text), delimiter=delimiter) if any(c.strip() for c in row)]
     if len(rows[0]) < 2:
         raise ValueError("下载的文件不是有效的 CSV。")
-    return len(rows) == 1
+    data = rows[1:]
+    cut_off = len(data) > 1 and len(data[-1]) < min(len(row) for row in data[:-1])
+    return len(data), cut_off
 
 
-def save_report(source: Path, folder: Path, station: str, day: str, download_date: str) -> tuple[Path, bool]:
-    empty = report_is_empty(source)
-    target_dir = folder / ("EmptyCSVs" if empty else "NonEmptyCSVs") / station
+def report_is_empty(path: Path) -> bool:
+    """True when the CSV has only a header row."""
+    return read_report(path)[0] == 0
+
+
+REPORT_FOLDERS = ("NonEmptyCSVs", "EmptyCSVs")
+SAVED_NAME = re.compile(r"location(.+)_(\d{4}-\d{2}-\d{2})data_(\d{4}-\d{2}-\d{2})download\.csv", re.I)
+
+
+def saved_reports(folder: Path, station: str) -> dict[str, list[tuple[str, Path]]]:
+    """The files of a station already in the folder: {day: [(download date, path), ...]}."""
+    found: dict[str, list[tuple[str, Path]]] = {}
+    for kind in REPORT_FOLDERS:
+        try:
+            paths = sorted((folder / kind / station).iterdir())
+        except OSError:
+            continue
+        for path in paths:
+            name = SAVED_NAME.fullmatch(path.name)
+            if name and name.group(1) == station:
+                found.setdefault(name.group(2), []).append((name.group(3), path))
+    return found
+
+
+def is_complete(day: str, download_date: str, path: Path) -> bool:
+    """Whether a saved file has the whole day, so that it need not be downloaded again.
+
+    A file downloaded on the day itself lacks the rest of that day. An empty one is
+    trusted from the second day on: the station may have been offline and sent its data later."""
+    if download_date <= day:
+        return False
+    try:
+        rows, cut_off = read_report(path)
+    except (OSError, ValueError):
+        return False
+    if rows == 0:
+        return dt.date.fromisoformat(download_date) - dt.date.fromisoformat(day) >= dt.timedelta(days=2)
+    return not cut_off
+
+
+def plan_download(folder: Path, stations: list[str], days: list[str], again: bool = False,
+                  catch_up: int = 0) -> tuple[list[tuple[str, str]], int, int]:
+    """What to download: ([(day, station), ...], how many are skipped, how many are caught up).
+
+    Catching up looks at the `catch_up` days before the first day, and only at days after
+    the station's first file: a station that is new here does not get older data."""
+    first = dt.date.fromisoformat(days[0])
+    before = [(first - dt.timedelta(days=n)).isoformat() for n in range(1, catch_up + 1)]
+    saved = {station: saved_reports(folder, station) for station in stations}
+
+    def complete(station: str, day: str) -> bool:
+        return any(is_complete(day, date, path) for date, path in saved[station].get(day, []))
+
+    wanted = [(day, station) for day in days for station in stations]
+    todo = [(day, station) for day, station in wanted if again or not complete(station, day)]
+    missing = [(day, station) for day in before for station in stations
+               if saved[station] and day > min(saved[station]) and not complete(station, day)]
+    return todo + missing, len(wanted) - len(todo), len(missing)
+
+
+def save_report(source: Path, folder: Path, station: str, day: str, download_date: str,
+                log=None) -> tuple[Path, bool]:
+    """Move a downloaded file to its place, as the only file of this station and day.
+
+    A file already there with more rows is kept instead of the new one."""
+    rows, cut_off = read_report(source)
+    if cut_off:
+        raise ValueError("下载的文件不完整（最后一行被截断）。")
+    older = [path for _, path in saved_reports(folder, station).get(day, [])]
+    for path in older:
+        try:
+            old_rows = read_report(path)[0]
+        except (OSError, ValueError):
+            continue
+        if old_rows > rows:
+            if log:
+                log(f"栋号 {station}，{day}：新下载的只有 {rows} 行，原来的有 {old_rows} 行，保留原来的文件。")
+            source.unlink()
+            return path, False
+    target_dir = folder / REPORT_FOLDERS[rows == 0] / station
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f"location{station}_{day}data_{download_date}download.csv"
     os.replace(source, target)
-    return target, empty
+    for path in older:
+        if path != target:
+            try:
+                path.unlink()
+            except OSError:  # open in Excel, for example; the monitor reads the newest file only
+                pass
+    return target, rows == 0
 
 
 # --------------------------------------------------------------------------- browser automation
@@ -214,11 +305,8 @@ class DownloadError(Exception):
 
 
 def run_download(settings: Settings, log, stop_event: threading.Event | None = None) -> tuple[int, int, list[str]]:
-    """Download every station/day. Returns (with data, empty, failures)."""
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
-    from playwright.sync_api import sync_playwright
-
+    """Download one file per station and day, except those already complete in the folder
+    (see plan_download). Returns (with data, empty, failures) of the files downloaded now."""
     urls = site_urls(settings.url)
     if not settings.username.strip() or not settings.password:
         raise ValueError("请填写用户名和密码。")
@@ -228,14 +316,26 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
         raise ValueError("请选择保存文件夹。")
     folder = Path(settings.download_path).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
+
+    log(f"保存到 {folder}")
+    log(f"共 {len(stations)} 个栋号 × {len(days)} 天。")
+    todo, skipped, caught_up = plan_download(folder, stations, days, settings.again, settings.catch_up)
+    if skipped:
+        log(f"已下载完整，跳过 {skipped} 个。")
+    if caught_up:
+        log(f"补下之前 {settings.catch_up} 天里缺少或不完整的 {caught_up} 个。")
+    log(f"本次下载 = {len(todo)} 个文件。")  # the window reads the total from this line
+    if not todo:
+        return 0, 0, []
+
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    from playwright.sync_api import sync_playwright
+
     staging = folder / ".nedap-staging"
     staging.mkdir(exist_ok=True)
-
     channel = BROWSER_CHANNELS[settings.browser]
     browser_label = "Edge" if settings.browser == "edge" else "Chrome"
-    log(f"保存到 {folder}")
-    log(f"共 {len(stations)} 个栋号 × {len(days)} 天 = {len(stations) * len(days)} 个文件。")
-
     with_data = empty = 0
     failures: list[str] = []
     with sync_playwright() as p:
@@ -264,33 +364,58 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
 
             report_state: dict = {}
             saved_page = False
-            for day in days:
-                for station in stations:
-                    if stop_event is not None and stop_event.is_set():
-                        log("已停止。")
-                        return with_data, empty, failures
-                    try:
-                        target, is_empty = download_one(page, urls, staging, folder, station, day, log,
-                                                        report_state)
-                    except Exception as error:  # keep going with the next station
-                        message = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
-                        if not saved_page:  # the page as it was, to see what is different on this site
-                            saved_page = True
-                            try:
-                                debug = folder / "tidypptsdd-出错页面.html"
-                                debug.write_text(page.content(), encoding="utf-8")
-                                log(f"出错时的网页已保存到 {debug}，可以发给开发者排查。")
-                            except Exception:  # noqa: BLE001
-                                pass
-                        failures.append(f"栋号 {station}，{day}：{message}")
-                        log(f"✗ 栋号 {station}，{day} 失败：{message}")
-                        continue
-                    if is_empty:
-                        empty += 1
-                        log(f"○ 栋号 {station}，{day}：无数据 → {target.relative_to(folder)}")
-                    else:
-                        with_data += 1
-                        log(f"✓ 栋号 {station}，{day}：有数据 → {target.relative_to(folder)}")
+            retry: list[tuple[str, str, str]] = []  # (day, station, message) that failed once
+
+            def stopped() -> bool:
+                return stop_event is not None and stop_event.is_set()
+
+            def failed(day: str, station: str, message: str) -> None:
+                failures.append(f"栋号 {station}，{day}：{message}")
+                log(f"✗ 栋号 {station}，{day} 失败：{message}")
+
+            def attempt(day: str, station: str) -> str:
+                """Download one file; returns the error message, or "" when it worked."""
+                nonlocal with_data, empty, saved_page
+                try:
+                    target, is_empty = download_one(page, urls, staging, folder, station, day, log, report_state)
+                except Exception as error:  # keep going with the next station
+                    if not saved_page:  # the page as it was, to see what is different on this site
+                        saved_page = True
+                        try:
+                            debug = folder / "tidypptsdd-出错页面.html"
+                            debug.write_text(page.content(), encoding="utf-8")
+                            log(f"出错时的网页已保存到 {debug}，可以发给开发者排查。")
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+                if is_empty:
+                    empty += 1
+                    log(f"○ 栋号 {station}，{day}：无数据 → {target.relative_to(folder)}")
+                else:
+                    with_data += 1
+                    log(f"✓ 栋号 {station}，{day}：有数据 → {target.relative_to(folder)}")
+                return ""
+
+            for day, station in todo:
+                if stopped():
+                    break
+                message = attempt(day, station)
+                if message:
+                    retry.append((day, station, message))
+                    log(f"栋号 {station}，{day} 没有下载成功：{message}")
+            # Once more at the end, for a slow moment of the site. Not when nothing worked at
+            # all, and no longer after 3 failures in a row: then the site itself has a problem.
+            in_a_row = 0 if with_data + empty else 3
+            if retry and not in_a_row and not stopped():
+                log(f"再试一次没有成功的 {len(retry)} 个。")
+            for day, station, message in retry:
+                if in_a_row < 3 and not stopped():
+                    message = attempt(day, station)
+                    in_a_row = in_a_row + 1 if message else 0
+                if message:
+                    failed(day, station, message)
+            if stopped():
+                log("已停止。")
         finally:
             context.close()
             browser.close()
@@ -367,4 +492,4 @@ def download_one(page, urls, staging: Path, folder: Path, station: str, day: str
 
     stamp = re.search(r"(?<=_)\d{4}-\d{2}-\d{2}(?=_)", name)
     download_date = stamp.group(0) if stamp else dt.date.today().isoformat()
-    return save_report(staged, folder, station, day, download_date)
+    return save_report(staged, folder, station, day, download_date, log)

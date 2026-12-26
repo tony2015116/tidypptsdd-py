@@ -32,7 +32,7 @@
     tidypptsdd            # 打开窗口
     ```
 
-    需要 Python 3.10 或更新版本。依赖只有 Playwright 和 sv-ttk（界面主题）。
+    需要 Python 3.10 或更新版本。依赖只有 Playwright（备用）和 sv-ttk（界面主题）。
 
 ## 与 R 版的关系
 

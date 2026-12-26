@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tidypptsdd.browser import ENGINE_VARIABLE, ENGINES, find_browser
 from tidypptsdd.downloader import (
     DownloadError,
     Settings,
@@ -91,22 +92,34 @@ def site():
     server.terminate()
 
 
+@pytest.fixture(params=ENGINES)
+def engine(request, monkeypatch):
+    """Both ways of driving the browser."""
+    if request.param == "playwright":
+        pytest.importorskip("playwright")
+    monkeypatch.setenv(ENGINE_VARIABLE, request.param)
+    return request.param
+
+
 def _settings(site, folder, password="secret"):
     return Settings(url=site, username="test", password=password, locations="606 999",
                     date_start="2024-02-18", date_end="2024-02-19", download_path=str(folder),
                     browser=os.environ.get("TIDYPPTSDD_TEST_BROWSER", "chrome"), headless=True)
 
 
+def need_browser(name=None):
+    """Only a browser that is not installed skips a test; one that does not start fails it."""
+    name = name or os.environ.get("TIDYPPTSDD_TEST_BROWSER", "chrome")
+    if not find_browser(name):
+        pytest.skip(f"{name} is not installed")
+
+
 def _run(settings):
-    try:
-        return run_download(settings, print)
-    except DownloadError as error:
-        if "无法启动" in str(error):
-            pytest.skip(f"{settings.browser} is not installed")
-        raise
+    need_browser(settings.browser)
+    return run_download(settings, print)
 
 
-def test_end_to_end(site, tmp_path):
+def test_end_to_end(site, tmp_path, engine):
     with_data, empty, failures = _run(_settings(site, tmp_path))
     assert (with_data, empty, failures) == (2, 2, [])
     saved = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.csv"))
@@ -177,12 +190,8 @@ def test_end_to_end_location_report(site, tmp_path):
     settings = _settings(site, tmp_path)
     settings.username, settings.date_end = "test2", settings.date_start
     messages = []
-    try:
-        result = run_download(settings, messages.append)
-    except DownloadError as error:
-        if "无法启动" in str(error):
-            pytest.skip(f"{settings.browser} is not installed")
-        raise
+    need_browser(settings.browser)
+    result = run_download(settings, messages.append)
     assert result == (1, 1, []), messages
     assert "报表菜单：下载区域CSV数据" in messages
     saved = tmp_path / "NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv"
@@ -263,12 +272,8 @@ def test_failed_files_are_tried_once_more(site, tmp_path):
     settings = _settings(site, tmp_path)
     settings.locations, settings.date_end = "778 606 779", settings.date_start
     messages = []
-    try:
-        with_data, empty, failures = run_download(settings, messages.append)
-    except DownloadError as error:
-        if "无法启动" in str(error):
-            pytest.skip(f"{settings.browser} is not installed")
-        raise
+    need_browser(settings.browser)
+    with_data, empty, failures = run_download(settings, messages.append)
     assert (with_data, empty, len(failures)) == (2, 0, 1), messages
     assert "779" in failures[0] and any("778" in m and "截断" in m for m in messages)
     assert [m[0] for m in messages if m[0] in "✓○✗"] == ["✓", "✓", "✗"]  # each file counted once

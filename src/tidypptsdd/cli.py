@@ -44,7 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--again", action="store_true", help="已下载完整的也重新下载")
     run.add_argument("--config", help="设置文件（默认是窗口保存的设置）")
     run.add_argument("--profile", help="站点名（默认是窗口里最后选的站点）")
-    run.add_argument("--locations", help="栋号或分组，如 \"batch1 606\"（默认用保存的）")
+    run.add_argument("--locations", help="测定站或分组，如 \"batch1 606\"（默认用保存的）")
     run.add_argument("--out", help="保存文件夹（默认用保存的）")
     run.add_argument("--log", help="日志名（定时任务用，日志写到 logs\\名字.log）")
     run.add_argument("--browser", choices=["edge", "chrome"], help="浏览器（默认用保存的）")

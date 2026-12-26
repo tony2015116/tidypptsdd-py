@@ -22,7 +22,8 @@ HTML = """<!doctype html><meta charset="utf-8"><body style="height:4000px">
 <button id="ask" onclick="log(confirm('删除？'))">问</button>
 <div style="position:relative;width:90px;height:30px"><button id="under" onclick="log('under')">下面</button>
 <div id="cover" style="position:absolute;inset:0;background:red"></div></div>
-<button id="late" style="display:none" onclick="log('late')">晚</button><p id="log"></p>
+<button id="late" style="display:none" onclick="log('late')">晚</button>
+<button id="hidden" style="display:none">藏</button><p id="log"></p>
 <script>const log = t => { document.getElementById('log').textContent += t + ' '; };
 const keys = []; a.onkeydown = e => keys.push(e.key + e.keyCode);
 setTimeout(() => { late.style.display = 'block'; }, 300);</script>"""
@@ -55,7 +56,7 @@ def test_locators(page):
     assert either.count() == 2 and either.first.evaluate("e => e.textContent") == "一"
     with pytest.raises(LookupError):  # never guess which one is meant
         buttons.click()
-    assert not page.locator("#late").is_visible() or page.locator("#log").is_visible()
+    assert page.locator("#a").is_visible() and not page.locator("#hidden").is_visible()
 
 
 def test_clicks(page):

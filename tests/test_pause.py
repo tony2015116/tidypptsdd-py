@@ -1,6 +1,8 @@
 """暂停 / 恢复 of scheduled tasks (the real Task Scheduler is tried in build-exe.yml)."""
 
 import datetime as dt
+import os
+import time
 
 import pytest
 
@@ -27,10 +29,16 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "schedule_every", lambda name, *a, enabled=True, **k: calls.append(("save", enabled)))
     monkeypatch.setattr(schedule, "task_status", lambda: {})
     monkeypatch.setattr(Profile, "remembers_password", property(lambda self: True))
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no display")
+    for tries_left in (2, 1, 0):  # Tcl now and then does not find its files on the Windows test machines
+        try:
+            root = tk.Tk()
+            break
+        except tk.TclError:
+            if os.name != "nt":
+                pytest.skip("no display")
+            if not tries_left:
+                raise
+            time.sleep(1)
     gui.App.base_font, gui.App.mono_font = gui.apply_style(root)
     config = Config(profiles=[Profile(name="一场", url="http://a", username="a")], active_profile="一场",
                     schedules=[{"name": "早", "time": "07:30", "profile": "一场", "locations": "101",

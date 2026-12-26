@@ -44,7 +44,7 @@ def open_path(path: Path) -> None:
 
 def station_summary(stations: list[str], limit: int = 14) -> str:
     shown = " ".join(stations[:limit])
-    return f"共 {len(stations)} 个栋号：{shown}" + (" …" if len(stations) > limit else "")
+    return f"共 {len(stations)} 台测定站：{shown}" + (" …" if len(stations) > limit else "")
 
 
 class App:
@@ -128,7 +128,7 @@ class App:
                         state="normal" if self.can_remember else "disabled").grid(row=0, column=1, padx=(8, 0))
         row(3, "密码", password_row, "加密保存在本机" if self.can_remember else "")
 
-        row(4, "栋号", ttk.Entry(form, textvariable=v["locations"]), "如 606, 607、601-610 或分组名")
+        row(4, "测定站", ttk.Entry(form, textvariable=v["locations"]), "如 606, 607、601-610 或分组名")
         self.group_bar = ttk.Frame(form)
         self.group_bar.grid(row=5, column=1, sticky="ew")
         ttk.Label(form, textvariable=v["stations"], style="Hint.TLabel").grid(row=6, column=1, columnspan=2,
@@ -290,7 +290,7 @@ class App:
     def update_stations(self):
         text = self.v["locations"].get()
         if not text.strip():
-            self.v["stations"].set("填写栋号（如 606, 607 或 601-610），或点上面的分组")
+            self.v["stations"].set("填写测定站编号（如 606, 607 或 601-610），或点上面的分组")
             return
         try:
             self.v["stations"].set(station_summary(parse_locations(text, self.config.groups)))
@@ -540,7 +540,7 @@ def register_schedule(entry: dict) -> None:
 class ScheduleDialog:
     """All daily tasks: when they run next, how the last run went; edit, run now, delete."""
 
-    COLUMNS = (("name", "名称", 90), ("time", "时间", 55), ("profile", "站点", 70), ("locations", "栋号", 150),
+    COLUMNS = (("name", "名称", 90), ("time", "时间", 55), ("profile", "站点", 70), ("locations", "测定站", 150),
                ("browser", "浏览器", 60), ("next", "下次运行", 125), ("last", "上次运行", 125),
                ("result", "上次结果", 80))
 
@@ -576,7 +576,7 @@ class ScheduleDialog:
         self.v = {k: tk.StringVar() for k in ("name", "time", "profile", "locations", "download_path", "browser")}
         ttk.Label(edit, text="名称").grid(row=0, column=0, sticky="w")
         ttk.Entry(edit, textvariable=self.v["name"], width=14).grid(row=0, column=1, sticky="w", padx=(6, 12))
-        ttk.Label(edit, text="栋号").grid(row=0, column=2, sticky="w")
+        ttk.Label(edit, text="测定站").grid(row=0, column=2, sticky="w")
         # Pick a saved group from the list, or type stations, ranges and group names.
         self.locations_box = ttk.Combobox(edit, textvariable=self.v["locations"], values=list(self.config.groups))
         self.locations_box.grid(row=0, column=3, sticky="ew", padx=(6, 0))
@@ -681,7 +681,7 @@ class ScheduleDialog:
     def preview(self):
         text = self.v["locations"].get().strip()
         if not text:
-            self.stations.set("从下拉列表选分组，或填栋号，如 606, 607、601-610")
+            self.stations.set("从下拉列表选分组，或填测定站编号，如 606, 607、601-610")
             return
         try:
             self.stations.set(station_summary(parse_locations(text, self.config.groups)))
@@ -1349,7 +1349,7 @@ class GroupDialog:
         self.app = app
         self.config = app.config
         self.win = win = tk.Toplevel(app.root)
-        win.title("管理栋号分组")
+        win.title("管理测定站分组")
         win.transient(app.root)
         win.geometry("620x380")
         win.minsize(540, 340)
@@ -1377,7 +1377,7 @@ class GroupDialog:
         self.name = tk.StringVar()
         ttk.Label(right, text="分组名").grid(row=0, column=0, sticky="w")
         ttk.Entry(right, textvariable=self.name).grid(row=1, column=0, sticky="ew", pady=(4, 10))
-        ttk.Label(right, text="栋号：逗号或空格分隔，范围写 101-110 或 210-205，也可以写别的分组名",
+        ttk.Label(right, text="测定站编号：逗号或空格分隔，范围写 101-110 或 210-205，也可以写别的分组名",
                   wraplength=380).grid(row=2, column=0, sticky="w")
         self.spec = tk.Text(right, height=4, wrap="word", relief="flat", padx=8, pady=6, font=app.base_font,
                             highlightthickness=1, highlightbackground="#d0d0d0", highlightcolor="#005fb8")

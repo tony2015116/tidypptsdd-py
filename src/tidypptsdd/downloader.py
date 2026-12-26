@@ -134,7 +134,7 @@ def parse_locations(text: str, groups: dict | None = None, _seen: tuple = ()) ->
         if span:
             low, high = sorted((int(span[1]), int(span[2])))
             if high - low > 500:
-                raise ValueError(f"栋号范围太大：{token}")
+                raise ValueError(f"测定站编号范围太大：{token}")
             width = len(span[1]) if span[1].startswith("0") else 0
             stations += [str(n).zfill(width) for n in range(low, high + 1)]
         elif token.isdigit():
@@ -145,9 +145,9 @@ def parse_locations(text: str, groups: dict | None = None, _seen: tuple = ()) ->
                 raise ValueError(f"分组 {name} 引用了自己。")
             stations += parse_locations(groups[name], groups, (*_seen, name))
         else:
-            raise ValueError(f"不认识的栋号或分组：{token}")
+            raise ValueError(f"不认识的测定站或分组：{token}")
     if not stations and not _seen:
-        raise ValueError("请填写至少一个栋号或分组。")
+        raise ValueError("请填写至少一台测定站或分组。")
     return list(dict.fromkeys(stations))
 
 
@@ -281,7 +281,7 @@ def save_report(source: Path, folder: Path, station: str, day: str, download_dat
             continue
         if old_rows > rows:
             if log:
-                log(f"栋号 {station}，{day}：新下载的只有 {rows} 行，原来的有 {old_rows} 行，保留原来的文件。")
+                log(f"测定站 {station}，{day}：新下载的只有 {rows} 行，原来的有 {old_rows} 行，保留原来的文件。")
             source.unlink()
             return path, False
     target_dir = folder / REPORT_FOLDERS[rows == 0] / station
@@ -318,7 +318,7 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
     folder.mkdir(parents=True, exist_ok=True)
 
     log(f"保存到 {folder}")
-    log(f"共 {len(stations)} 个栋号 × {len(days)} 天。")
+    log(f"共 {len(stations)} 台测定站 × {len(days)} 天。")
     todo, skipped, caught_up = plan_download(folder, stations, days, settings.again, settings.catch_up)
     if skipped:
         log(f"已下载完整，跳过 {skipped} 个。")
@@ -370,8 +370,8 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
                 return stop_event is not None and stop_event.is_set()
 
             def failed(day: str, station: str, message: str) -> None:
-                failures.append(f"栋号 {station}，{day}：{message}")
-                log(f"✗ 栋号 {station}，{day} 失败：{message}")
+                failures.append(f"测定站 {station}，{day}：{message}")
+                log(f"✗ 测定站 {station}，{day} 失败：{message}")
 
             def attempt(day: str, station: str) -> str:
                 """Download one file; returns the error message, or "" when it worked."""
@@ -390,10 +390,10 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
                     return str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
                 if is_empty:
                     empty += 1
-                    log(f"○ 栋号 {station}，{day}：无数据 → {target.relative_to(folder)}")
+                    log(f"○ 测定站 {station}，{day}：无数据 → {target.relative_to(folder)}")
                 else:
                     with_data += 1
-                    log(f"✓ 栋号 {station}，{day}：有数据 → {target.relative_to(folder)}")
+                    log(f"✓ 测定站 {station}，{day}：有数据 → {target.relative_to(folder)}")
                 return ""
 
             for day, station in todo:
@@ -402,7 +402,7 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
                 message = attempt(day, station)
                 if message:
                     retry.append((day, station, message))
-                    log(f"栋号 {station}，{day} 没有下载成功：{message}")
+                    log(f"测定站 {station}，{day} 没有下载成功：{message}")
             # Once more at the end, for a slow moment of the site. Not when nothing worked at
             # all, and no longer after 3 failures in a row: then the site itself has a problem.
             in_a_row = 0 if with_data + empty else 3
@@ -486,7 +486,7 @@ def download_one(page, urls, staging: Path, folder: Path, station: str, day: str
     # The file name says which station it is (location606_...); some reports do not say.
     named = re.findall(r"location(\d+)", name, re.I)
     if named and station not in named:
-        raise DownloadError(f"网站返回的文件 {name} 不是栋号 {station} 的数据。")
+        raise DownloadError(f"网站返回的文件 {name} 不是测定站 {station} 的数据。")
     staged = staging / f"{station}_{day}.csv"
     download.save_as(staged)
 

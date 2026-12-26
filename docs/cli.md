@@ -3,12 +3,12 @@
 `tidypptsdd.exe` 不带参数时打开窗口；带参数时是命令行，使用窗口里保存的设置。
 
 ```text
-tidypptsdd.exe run                                     下载昨天的数据（当前站点、栋号和保存文件夹）
+tidypptsdd.exe run                                     下载昨天的数据（当前站点、测定站和保存文件夹）
 tidypptsdd.exe run --start 2024-02-18 --end 2024-02-19 下载一段日期
 tidypptsdd.exe run --days-ago 2                        下载前天的数据
 tidypptsdd.exe run --start 2024-02-18 --again          已下载完整的也重新下载（默认跳过）
 tidypptsdd.exe run --catch-up 14                       下载昨天的，并补下之前 14 天里缺少的（默认 7，0 为不补）
-tidypptsdd.exe run --profile 二场 --locations batch1    指定站点和栋号/分组
+tidypptsdd.exe run --profile 二场 --locations batch1    指定站点和测定站/分组
 tidypptsdd.exe run --out D:\csv                        指定保存文件夹
 tidypptsdd.exe run --browser chrome                     指定浏览器
 tidypptsdd.exe run --log batch1                        日志写到 logs\\batch1.log（定时任务用）
@@ -35,5 +35,5 @@ tidypptsdd.exe selftest --out D:\tmp                   自检：窗口和浏览�
 | 退出码 | 含义 |
 |---|---|
 | 0 | 全部下载成功 |
-| 1 | 部分栋号或日期失败，见日志 |
+| 1 | 部分测定站或日期失败，见日志 |
 | 2 | 没有开始下载：设置不对、登录失败、浏览器无法启动等 |

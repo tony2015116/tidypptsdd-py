@@ -38,9 +38,10 @@ def _xml(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def task_xml(time: str, command: list[str], every_minutes: int | None = None) -> str:
+def task_xml(time: str, command: list[str], every_minutes: int | None = None, enabled: bool = True) -> str:
     """Daily (or every N minutes), also on battery, catch up a missed run, for the current user.
-    A daily run may take 2 hours; a run every N minutes is stopped after N minutes."""
+    A daily run may take 2 hours; a run every N minutes is stopped after N minutes.
+    enabled=False: a paused task, which does not start until set_enabled()."""
     start = dt.date.today().isoformat() + f"T{time}:00"
     if every_minutes:
         trigger = f"""<TimeTrigger>
@@ -83,7 +84,7 @@ def task_xml(time: str, command: list[str], every_minutes: int | None = None) ->
     <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
     <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
     <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
+    <Enabled>{str(enabled).lower()}</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
@@ -106,7 +107,8 @@ def _schtasks(args: list[str]) -> subprocess.CompletedProcess:
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def schedule_daily(name: str, time: str, run_args: list[str] | None = None, days_ago: int = 1) -> list[str]:
+def schedule_daily(name: str, time: str, run_args: list[str] | None = None, days_ago: int = 1,
+                   enabled: bool = True) -> list[str]:
     """Register a daily task that downloads the data of `days_ago` days before. Returns the command."""
     if os.name != "nt":
         raise RuntimeError("定时下载只支持 Windows。")
@@ -116,14 +118,14 @@ def schedule_daily(name: str, time: str, run_args: list[str] | None = None, days
     command = exe_command(["run", "--days-ago", str(days_ago), "--log", name, *(run_args or [])])
     with tempfile.TemporaryDirectory() as tmp:
         xml = Path(tmp) / "task.xml"
-        xml.write_text(task_xml(time, command), encoding="utf-16")
+        xml.write_text(task_xml(time, command, enabled=enabled), encoding="utf-16")
         result = _schtasks(["/Create", "/F", "/TN", task_name(name), "/XML", str(xml)])
     if result.returncode != 0:
         raise RuntimeError(f"无法创建定时任务：{(result.stderr or result.stdout).strip()}")
     return command
 
 
-def schedule_every(name: str, minutes: int, run_args: list[str]) -> list[str]:
+def schedule_every(name: str, minutes: int, run_args: list[str], enabled: bool = True) -> list[str]:
     """Register a task that runs `tidypptsdd alerts ...` every `minutes` minutes, starting now."""
     if os.name != "nt":
         raise RuntimeError("定时任务只支持 Windows。")
@@ -134,7 +136,7 @@ def schedule_every(name: str, minutes: int, run_args: list[str]) -> list[str]:
     start = (dt.datetime.now() + dt.timedelta(minutes=1)).strftime("%H:%M")
     with tempfile.TemporaryDirectory() as tmp:
         xml = Path(tmp) / "task.xml"
-        xml.write_text(task_xml(start, command, every_minutes=int(minutes)), encoding="utf-16")
+        xml.write_text(task_xml(start, command, every_minutes=int(minutes), enabled=enabled), encoding="utf-16")
         result = _schtasks(["/Create", "/F", "/TN", task_name(name), "/XML", str(xml)])
     if result.returncode != 0:
         raise RuntimeError(f"无法创建定时任务：{(result.stderr or result.stdout).strip()}")
@@ -147,6 +149,15 @@ def unschedule(name: str) -> bool:
         return False
     target = LEGACY_TASK if name == LEGACY_TASK else task_name(name)
     return _schtasks(["/Delete", "/F", "/TN", target]).returncode == 0
+
+
+def set_enabled(name: str, enabled: bool) -> None:
+    """Pause a task (it stays, but does not start) or resume it. A run going on is not stopped."""
+    if os.name != "nt":
+        raise RuntimeError("定时任务只支持 Windows。")
+    result = _schtasks(["/Change", "/TN", task_name(name), "/ENABLE" if enabled else "/DISABLE"])
+    if result.returncode != 0:
+        raise RuntimeError(f"无法{'恢复' if enabled else '暂停'}定时任务：{(result.stderr or result.stdout).strip()}")
 
 
 def run_now(name: str) -> None:

@@ -42,6 +42,34 @@ def open_path(path: Path) -> None:
         subprocess.Popen(["xdg-open", str(path)])
 
 
+DOWNLOAD_LOG, ALERTS_LOG = "窗口下载", "窗口系统关注"  # what was started in the window; tasks have their own
+
+
+def window_log(name: str, show):
+    """A log function that shows a line and also keeps it in logs\\<name>.log, with the runs before it."""
+    from .cli import log_path
+
+    path = log_path(name)
+
+    def log(text: str) -> None:
+        show(text)
+        try:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {text}\n")
+        except OSError:  # the run matters more than its log
+            pass
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 1_000_000:
+            os.replace(path, path.with_name(path.name + ".1"))
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(f"\n━━ {dt.datetime.now():%Y-%m-%d %H:%M} 开始（tidypptsdd {__version__}） ━━\n")
+    except OSError:
+        pass
+    return log
+
+
 def station_summary(stations: list[str], limit: int = 14) -> str:
     shown = " ".join(stations[:limit])
     return f"共 {len(stations)} 台测定站：{shown}" + (" …" if len(stations) > limit else "")
@@ -186,6 +214,7 @@ class App:
         status = ttk.Frame(output)
         status.grid(row=0, column=0, sticky="ew")
         ttk.Label(status, text="运行信息", style="Section.TLabel").pack(side="left")
+        ttk.Button(status, text="查看日志", command=self.show_download_log).pack(side="left", padx=(10, 0))
         ttk.Label(status, textvariable=v["status"], style="Muted.TLabel").pack(side="right")
         self.progress = ttk.Progressbar(output, mode="determinate")
         self.progress.grid(row=1, column=0, sticky="ew", pady=(6, 8))
@@ -367,15 +396,15 @@ class App:
         threading.Thread(target=self.worker, args=(job,), daemon=True).start()
 
     def worker(self, job):
-        log = lambda text: self.messages.put(("log", text))  # noqa: E731
+        log = window_log(DOWNLOAD_LOG, lambda text: self.messages.put(("log", text)))
         try:
             with_data, n_empty, failures = run_download(job, log, self.stop_event)
         except (ValueError, DownloadError) as error:
-            self.messages.put(("log", f"错误：{error}"))
+            log(f"错误：{error}")
             self.messages.put(("done", ("下载未完成", str(error), False)))
             return
         except Exception as error:  # noqa: BLE001
-            self.messages.put(("log", "意外错误：\n" + traceback.format_exc()))
+            log("意外错误：\n" + traceback.format_exc())
             self.messages.put(("done", ("下载未完成", f"{type(error).__name__}: {error}", False)))
             return
         if not (with_data or n_empty or failures or self.stop_event.is_set()):
@@ -387,6 +416,17 @@ class App:
         log("完成。" + summary)
         body = summary + ("\n\n" + "\n".join(failures[:15]) if failures else "")
         self.messages.put(("done", ("下载完成" if not failures else "部分下载失败", body, not failures)))
+
+    def show_download_log(self):
+        from tkinter import messagebox
+
+        from .cli import log_path
+
+        path = log_path(DOWNLOAD_LOG)
+        if path.exists():
+            open_path(path)
+        else:
+            messagebox.showinfo("没有日志", "还没有在窗口里下载过。定时任务的日志在“所有定时任务…”里查看。", parent=self.root)
 
     def stop(self):
         self.stop_event.set()
@@ -1012,7 +1052,7 @@ class AlertPanel:
     def worker(self, site, settings, delete, url):
         from .alerts import run_alerts
 
-        log = lambda text: self.messages.put(("log", text))  # noqa: E731
+        log = window_log(ALERTS_LOG, lambda text: self.messages.put(("log", text)))
         try:
             r = run_alerts(settings, log, site=site, delete=delete, alerts_url=url)
             log(f"完成。系统关注 {r['seen']} 条，新记录 {r['new']} 条，已删除 {r['deleted']} 条，未删除 {r['left']} 条。")

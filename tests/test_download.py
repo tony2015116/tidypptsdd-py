@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tidypptsdd.browser import ENGINE_VARIABLE, ENGINES, find_browser
+from tidypptsdd.browser import find_browser
 from tidypptsdd.downloader import (
     DownloadError,
     Settings,
@@ -92,15 +92,6 @@ def site():
     server.terminate()
 
 
-@pytest.fixture(params=ENGINES)
-def engine(request, monkeypatch):
-    """Both ways of driving the browser."""
-    if request.param == "playwright":
-        pytest.importorskip("playwright")
-    monkeypatch.setenv(ENGINE_VARIABLE, request.param)
-    return request.param
-
-
 def _settings(site, folder, password="secret"):
     return Settings(url=site, username="test", password=password, locations="606 999",
                     date_start="2024-02-18", date_end="2024-02-19", download_path=str(folder),
@@ -119,7 +110,7 @@ def _run(settings):
     return run_download(settings, print)
 
 
-def test_end_to_end(site, tmp_path, engine):
+def test_end_to_end(site, tmp_path):
     with_data, empty, failures = _run(_settings(site, tmp_path))
     assert (with_data, empty, failures) == (2, 2, [])
     saved = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.csv"))

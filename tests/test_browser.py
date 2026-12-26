@@ -1,4 +1,4 @@
-"""browser.py: the parts of a page that the mock site does not show, and going back to Playwright."""
+"""browser.py: the parts of a page that the mock site does not show."""
 
 import os
 import subprocess
@@ -10,7 +10,7 @@ import urllib.parse
 import pytest
 
 from tidypptsdd import browser, downloader
-from tidypptsdd.browser import BrowserStartError, BrowserTimeout, SiteError, open_page
+from tidypptsdd.browser import BrowserTimeout, SiteError, open_page
 
 from test_download import _settings, need_browser, site  # noqa: F401 - fixtures
 
@@ -130,42 +130,16 @@ def _runs(pid: int) -> bool:
     return bool(out) and not out.startswith("Z")
 
 
-def test_goes_back_to_playwright(site, tmp_path, monkeypatch):  # noqa: F811
-    need_browser()
-    pytest.importorskip("playwright")
-    monkeypatch.delenv(browser.ENGINE_VARIABLE, raising=False)
-
-    def broken(*args):
-        raise BrowserStartError("坏了")
-
-    monkeypatch.setattr(browser, "_open_builtin", browser.contextmanager(lambda *a: (broken(), (yield))))
-    messages = []
-    assert downloader.run_download(_settings(site, tmp_path / "a"), messages.append) == (2, 2, [])
-    assert "没能启动" in " ".join(messages) and "换用旧的" in " ".join(messages)
+def test_a_browser_that_does_not_start_is_said(site, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(browser, "find_browser", lambda name: sys.executable)  # not a browser
+    with pytest.raises(downloader.DownloadError, match="无法启动"):
+        downloader.run_download(_settings(site, tmp_path), print)
 
 
-def test_goes_back_when_nothing_is_downloaded(site, tmp_path, monkeypatch):  # noqa: F811
-    need_browser()
-    pytest.importorskip("playwright")
-    monkeypatch.delenv(browser.ENGINE_VARIABLE, raising=False)
-    once = downloader.download_one
-
-    def only_with_playwright(page, *args):
-        if isinstance(page, browser.Page):
-            raise RuntimeError("这种方式不行")
-        return once(page, *args)
-
-    monkeypatch.setattr(downloader, "download_one", only_with_playwright)
-    messages = []
-    assert downloader.run_download(_settings(site, tmp_path / "a"), messages.append) == (2, 2, [])
-    assert not [m for m in messages if m.startswith("✗")]
-
-
-def test_playwright_is_not_needed(site, tmp_path):  # noqa: F811
-    need_browser()
-    code = ("import sys; sys.modules['playwright'] = None\n"
-            "from tidypptsdd.downloader import Settings, run_download\n"
-            f"s = Settings(url={site!r}, username='test', password='secret', locations='606', date_start='2024-02-18',"
-            f" date_end='2024-02-18', download_path=sys.argv[1], browser={BROWSER!r}, headless=True)\n"
-            "assert run_download(s, print) == (1, 0, [])")
-    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, env={**os.environ, "PYTHONUTF8": "1"})
+def test_nothing_else_is_needed():
+    """Only the standard library: no driver, no Node."""
+    code = ("import sys\n"
+            "import tidypptsdd.downloader, tidypptsdd.alerts, tidypptsdd.schedule, tidypptsdd.cli\n"
+            "other = {n.split('.')[0] for n in sys.modules} - set(sys.stdlib_module_names) - {'tidypptsdd', '__main__'}\n"
+            "assert 'playwright' not in other, other\n")
+    subprocess.run([sys.executable, "-c", code], check=True)

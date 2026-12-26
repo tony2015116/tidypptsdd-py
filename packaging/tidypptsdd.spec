@@ -1,7 +1,6 @@
 # PyInstaller spec: build with `pyinstaller packaging/tidypptsdd.spec`
 # (from the repository root, with the package installed: pip install .[exe]).
-# Playwright's driver is bundled by the PyInstaller hook; no browser is bundled:
-# the exe drives the Chrome or Edge installed on the computer.
+# No browser and no driver is bundled: the exe drives the Chrome or Edge installed on the computer.
 from pathlib import Path
 
 here = Path(SPECPATH)
@@ -9,7 +8,7 @@ here = Path(SPECPATH)
 a = Analysis(
     [str(here / "tidypptsdd_app.py")],
     hiddenimports=["tidypptsdd.gui", "tidypptsdd.schedule", "tidypptsdd.config", "tidypptsdd.alerts"],
-    excludes=["IPython", "jupyter", "notebook", "pytest", "numpy", "pandas", "matplotlib",
+    excludes=["IPython", "jupyter", "notebook", "pytest", "numpy", "pandas", "matplotlib", "playwright",
               "PyQt5", "PyQt6", "PySide2", "PySide6"],
     noarchive=False,
 )

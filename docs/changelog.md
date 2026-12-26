@@ -1,5 +1,10 @@
 # 更新日志
 
+## 0.4.0
+
+- 去掉 Playwright 和 Node：下载和系统关注都由程序自己控制 Chrome 或 Edge，程序小了很多。操作网页的步骤不变。
+- 环境变量 `TIDYPPTSDD_ENGINE` 不再有作用。
+
 ## 0.3.0
 
 - 下载时由程序自己控制 Chrome 或 Edge，不再经过 Playwright 和 Node。操作网页的步骤不变，启动更快，每个文件之间的等待更短。

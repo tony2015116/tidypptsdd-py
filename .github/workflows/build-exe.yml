@@ -26,7 +26,7 @@ jobs:
           $env:TIDYPPTSDD_TEST_BROWSER = "edge";   pytest -q -rs; if ($LASTEXITCODE) { exit 1 }
           $env:TIDYPPTSDD_TEST_BROWSER = "chrome"; pytest -q -rs; if ($LASTEXITCODE) { exit 1 }
       - run: pyinstaller --noconfirm packaging/tidypptsdd.spec
-      - name: Self-test of the exe (window and Playwright driver)
+      - name: Self-test of the exe (window and browsers)
         shell: pwsh
         run: |
           $p = Start-Process -Wait -PassThru -FilePath "dist/tidypptsdd/tidypptsdd.exe" -ArgumentList "selftest", "--out", "selftest"
@@ -45,12 +45,16 @@ jobs:
             $p = Start-Process -Wait -PassThru -FilePath "dist/tidypptsdd/tidypptsdd.exe" -ArgumentList "run", "--config", "cfg-$browser.json", "--start", "2024-02-18", "--end", "2024-02-19"
             Get-Content "$env:APPDATA/tidypptsdd/last-run.log" -Encoding utf8 | ForEach-Object { Write-Output "::notice title=exe-$browser::$_" }
             if ($p.ExitCode -ne 0) { Write-Output "::error title=exe-$browser::exit code $($p.ExitCode)"; exit 1 }
-            if (Select-String -Quiet -Encoding utf8 -Path "$env:APPDATA/tidypptsdd/last-run.log" -Pattern "换用旧的") { Write-Output "::error title=exe-$browser::went back to Playwright"; exit 1 }
             foreach ($f in "NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv",
                            "NonEmptyCSVs/606/location606_2024-02-19data_2026-12-05download.csv",
                            "EmptyCSVs/999/location999_2024-02-19data_2026-12-05download.csv") {
               if (-not (Test-Path "$out/$f")) { Write-Output "::error title=exe-$browser::missing $f"; exit 1 }
             }
+            # 系统关注: 6 alerts at first, 5 of them can be deleted
+            Invoke-WebRequest "http://127.0.0.1:8765/maintenance/reset" | Out-Null
+            $p = Start-Process -Wait -PassThru -FilePath "dist/tidypptsdd/tidypptsdd.exe" -ArgumentList "alerts", "--config", "cfg-$browser.json"
+            Get-Content "$env:APPDATA/tidypptsdd/last-run.log" -Encoding utf8 | ForEach-Object { Write-Output "::notice title=alerts-$browser::$_" }
+            if ($p.ExitCode -ne 0 -or -not (Select-String -Quiet -Encoding utf8 -Path "$env:APPDATA/tidypptsdd/last-run.log" -Pattern "已删除 5 条")) { Write-Output "::error title=alerts-$browser::the alerts were not deleted"; exit 1 }
           }
           Stop-Process -Id $site.Id
       - name: A daily task really runs, and its status is read back
@@ -85,6 +89,11 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           if (-not (Test-Path "$out/NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv")) { Write-Output "::error::the task wrote no CSV"; exit 1 }
           Stop-Process -Id $site.Id
+      - name: No Playwright and no Node in the exe
+        shell: pwsh
+        run: |
+          $left = Get-ChildItem dist/tidypptsdd -Recurse | Where-Object { $_.Name -in "playwright", "node.exe" }
+          if ($left) { Write-Output "::error::in the exe: $left"; exit 1 }
       - name: Zip
         shell: pwsh
         run: |

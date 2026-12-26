@@ -3,8 +3,7 @@
 The browser is started with a DevTools pipe (--remote-debugging-pipe) and is sent Chrome
 DevTools Protocol messages: no driver, no Node, no open port, and the browser closes by
 itself when this program ends. Page and Locator have the same names and rules as the part
-of Playwright's Python API that downloader.py and alerts.py use, so the same page code runs
-on both; Playwright stays one more version as the way back (see open_page and ENGINES).
+of Playwright's Python API that downloader.py and alerts.py use.
 """
 
 from __future__ import annotations
@@ -22,8 +21,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 LABELS = {"chrome": "Chrome", "edge": "Edge"}
-ENGINE_VARIABLE = "TIDYPPTSDD_ENGINE"  # set to one engine's name to use only that one
-ENGINES = ("builtin", "playwright")
 
 
 class BrowserError(Exception):
@@ -35,19 +32,11 @@ class BrowserStartError(BrowserError):
 
 
 class SiteError(BrowserError):
-    """The address cannot be opened: another engine would not help."""
+    """The address cannot be opened."""
 
 
 class BrowserTimeout(BrowserError):
     pass
-
-
-def engines(preferred: str = "builtin") -> list[str]:
-    """The engines to try, in this order."""
-    only = os.environ.get(ENGINE_VARIABLE, "").strip().lower()
-    if only in ENGINES:
-        return [only]
-    return [preferred, *(name for name in ENGINES if name != preferred)]
 
 
 # --------------------------------------------------------------------------- finding and starting
@@ -522,16 +511,10 @@ class Locator:
 
 
 @contextmanager
-def open_page(browser: str, headless: bool = False, engine: str = "builtin"):
+def open_page(browser: str, headless: bool = False):
     """A page in a new, private session of the installed browser; closed at the end.
 
     Raises BrowserStartError when the browser cannot be started."""
-    with (_open_playwright if engine == "playwright" else _open_builtin)(browser, headless) as page:
-        yield page
-
-
-@contextmanager
-def _open_builtin(browser: str, headless: bool):
     exe = find_browser(browser)
     if not exe:
         raise BrowserStartError(f"没有找到 {LABELS[browser]}。")
@@ -571,25 +554,3 @@ def _open_builtin(browser: str, headless: bool):
             if not folder.exists():
                 break
             time.sleep(0.1)
-
-
-@contextmanager
-def _open_playwright(browser: str, headless: bool):
-    try:
-        from playwright.sync_api import Error, sync_playwright
-    except ImportError as error:
-        raise BrowserStartError(str(error)) from None
-    with sync_playwright() as p:
-        try:
-            started = p.chromium.launch(channel={"chrome": "chrome", "edge": "msedge"}[browser], headless=headless)
-        except Error as error:
-            raise BrowserStartError(str(error)) from None
-        context = started.new_context(accept_downloads=True, viewport={"width": 1400, "height": 900})
-        context.set_default_timeout(20_000)
-        page = context.new_page()
-        page.accept_dialogs = lambda: page.on("dialog", lambda dialog: dialog.accept())
-        try:
-            yield page
-        finally:
-            context.close()
-            started.close()

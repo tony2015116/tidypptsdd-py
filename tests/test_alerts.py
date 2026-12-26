@@ -9,7 +9,7 @@ import pytest
 from tidypptsdd.alerts import Alert, parse_rows, read_history, record, run_alerts, split_message, statistics
 from tidypptsdd.downloader import Settings
 
-from test_download import engine, need_browser, site  # noqa: F401 - fixtures
+from test_download import need_browser, site  # noqa: F401 - fixtures
 
 HEADER = ["", "VPU(Velos系统处理器)", "日期", "", "名字", "系统提示", "已确认"]
 
@@ -60,7 +60,7 @@ def test_history_and_statistics(tmp_path):
 
 
 @pytest.mark.parametrize("user", ["test", "test2", "test3"])
-def test_end_to_end_alerts(site, tmp_path, user, engine):  # noqa: F811
+def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
     urllib.request.urlopen(site + "maintenance/reset").read()
     settings = Settings(url=site, username=user, password="secret",
                         browser=os.environ.get("TIDYPPTSDD_TEST_BROWSER", "chrome"), headless=True)

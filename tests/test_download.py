@@ -17,8 +17,11 @@ from tidypptsdd.downloader import (
     Settings,
     date_range,
     parse_locations,
+    plan_download,
+    read_report,
     report_is_empty,
     run_download,
+    save_report,
     site_urls,
 )
 
@@ -184,3 +187,104 @@ def test_end_to_end_location_report(site, tmp_path):
     assert "报表菜单：下载区域CSV数据" in messages
     saved = tmp_path / "NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv"
     assert "visit,location" in saved.read_text(encoding="utf-8-sig")
+
+
+def _report(folder, station, day, downloaded, rows=3, tail=""):
+    kind = "NonEmptyCSVs" if rows else "EmptyCSVs"
+    path = folder / kind / station / f"location{station}_{day}data_{downloaded}download.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("visit,location,feed\n" + "".join(f"{i},{station},1.5\n" for i in range(rows)) + tail,
+                    encoding="utf-8")
+    return path
+
+
+def test_read_report_cut_off(tmp_path):
+    path = tmp_path / "a.csv"
+    for text, expected in (("a,b,c\n1,2,3\n4,5,6\n", (2, False)), ("a,b,c\n1,2,3\n4,5", (2, True)),
+                           ("a,b,c,\n1,2,3\n4,5,6\n", (2, False)), ("a,b,c\n", (0, False))):
+        path.write_text(text, encoding="utf-8")
+        assert read_report(path) == expected, text
+
+
+def test_plan_skips_complete_files(tmp_path):
+    day = "2024-02-18"
+    _report(tmp_path, "601", day, "2024-02-19")                   # complete
+    _report(tmp_path, "602", day, day)                            # downloaded before the day was over
+    _report(tmp_path, "603", day, "2024-02-19", tail="9,603")     # cut off
+    _report(tmp_path, "604", day, "2024-02-19", rows=0)           # empty the day after: looked at once more
+    _report(tmp_path, "605", day, "2024-02-20", rows=0)           # still empty two days later
+    stations = ["601", "602", "603", "604", "605", "606"]
+    todo, skipped, caught_up = plan_download(tmp_path, stations, [day])
+    assert ([s for _, s in todo], skipped, caught_up) == (["602", "603", "604", "606"], 2, 0)
+    todo, skipped, _ = plan_download(tmp_path, stations, [day], again=True)
+    assert (len(todo), skipped) == (6, 0)
+
+
+def test_plan_catches_up_after_the_first_file(tmp_path):
+    for day, downloaded in (("2024-02-12", "2024-02-13"), ("2024-02-14", "2024-02-15"), ("2024-02-15", "2024-02-15")):
+        _report(tmp_path, "601", day, downloaded)
+    todo, skipped, caught_up = plan_download(tmp_path, ["601", "602"], ["2024-02-17"], catch_up=7)
+    assert todo == [("2024-02-17", "601"), ("2024-02-17", "602"),  # 602 is new: no older days
+                    ("2024-02-16", "601"), ("2024-02-15", "601"), ("2024-02-13", "601")]
+    assert (skipped, caught_up) == (0, 3)
+
+
+def test_save_report_keeps_one_file(tmp_path):
+    def new(rows):
+        path = tmp_path / "new.csv"
+        path.write_text("visit,location,feed\n" + "1,601,1.5\n" * rows, encoding="utf-8")
+        return path
+
+    def files():
+        return sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("location*.csv"))
+
+    day, log = "2024-02-18", []
+    _report(tmp_path, "601", day, day, rows=0)
+    target, empty = save_report(new(5), tmp_path, "601", day, "2024-02-19", log.append)
+    assert not empty and files() == ["NonEmptyCSVs/601/location601_2024-02-18data_2024-02-19download.csv"]
+    for fewer in (3, 0):  # never lose data to a smaller download
+        assert save_report(new(fewer), tmp_path, "601", day, "2024-02-20", log.append) == (target, False)
+        assert read_report(target)[0] == 5 and len(files()) == 1
+    assert len(log) == 2 and "保留原来的文件" in log[0]
+    save_report(new(5), tmp_path, "601", day, "2024-02-20")
+    assert files() == ["NonEmptyCSVs/601/location601_2024-02-18data_2024-02-20download.csv"]
+
+
+def test_second_run_downloads_nothing(site, tmp_path, monkeypatch):
+    assert _run(_settings(site, tmp_path)) == (2, 2, [])
+    messages = []
+    settings = _settings(site, tmp_path)
+    settings.browser = "no browser is started"
+    assert run_download(settings, messages.append) == (0, 0, [])
+    assert "已下载完整，跳过 4 个。" in messages and "本次下载 = 0 个文件。" in messages
+
+
+def test_failed_files_are_tried_once_more(site, tmp_path):
+    settings = _settings(site, tmp_path)
+    settings.locations, settings.date_end = "778 606 779", settings.date_start
+    messages = []
+    try:
+        with_data, empty, failures = run_download(settings, messages.append)
+    except DownloadError as error:
+        if "无法启动" in str(error):
+            pytest.skip(f"{settings.browser} is not installed")
+        raise
+    assert (with_data, empty, len(failures)) == (2, 0, 1), messages
+    assert "779" in failures[0] and any("778" in m and "截断" in m for m in messages)
+    assert [m[0] for m in messages if m[0] in "✓○✗"] == ["✓", "✓", "✗"]  # each file counted once
+    assert read_report(tmp_path / "NonEmptyCSVs/778/location778_2024-02-18data_2026-12-05download.csv") == (2, False)
+
+
+def test_scheduled_run_catches_up(tmp_path, monkeypatch):
+    from tidypptsdd import cli
+    from tidypptsdd.config import Config, Profile
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("NEDAP_PASSWORD", "x")
+    config = tmp_path / "c.json"
+    Config(profiles=[Profile(name="一场")], active_profile="一场", locations="606").save(config)
+    jobs = []
+    monkeypatch.setattr(cli, "run_download", lambda settings, log: jobs.append(settings) or (0, 0, []))
+    for args in ([], ["--start", "2024-02-18"], ["--start", "2024-02-18", "--catch-up", "3", "--again"]):
+        assert cli.main(["run", "--config", str(config), *args]) == 0
+    assert [(j.catch_up, j.again) for j in jobs] == [(7, False), (0, False), (3, True)]

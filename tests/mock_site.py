@@ -132,6 +132,7 @@ delhist.onclick = () => {{ fetch('/system/delete-history'); return false; }};
 </script></body></html>"""
 
 ALERTS = []
+CUT_OFF = set()  # days of station 778 already sent once, cut off
 
 
 def reset_alerts():
@@ -235,6 +236,11 @@ class Handler(BaseHTTPRequestHandler):
             body = "﻿visit,location,date,feed\n"
             if station != "999":  # station 999 has no data
                 body += f"1,{station},{day},1.5\n2,{station},{day},0.8\n"
+            if station == "778" and day not in CUT_OFF:  # the first download of a day is cut off
+                CUT_OFF.add(day)
+                body = body.rsplit(",", 2)[0]
+            if station == "779":  # always an error page
+                body = "<html>error</html>"
             name = (f"location{station}_2026-12-05_report.csv" if url.path == "/csv"
                     else "LocationCsvData_2026-12-05_report.csv")
             return self.send(body, "text/csv; charset=utf-8",

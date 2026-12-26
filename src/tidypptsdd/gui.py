@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -78,6 +79,7 @@ class App:
         }
         self.remember = tk.BooleanVar(value=False)
         self.headless = tk.BooleanVar(value=config.headless)
+        self.again = tk.BooleanVar(value=False)  # for this time only, so it is not saved
 
         self._build()
         self.load_profile(config.active_profile)
@@ -152,6 +154,8 @@ class App:
         ttk.Radiobutton(browser, text="Chrome", value="chrome", variable=v["browser"]).pack(side="left", padx=12)
         ttk.Checkbutton(browser, text="后台运行（不显示浏览器窗口）", variable=self.headless).pack(side="left", padx=12)
         row(9, "浏览器", browser)
+        ttk.Checkbutton(form, text="已下载完整的也重新下载（不勾选则跳过）", variable=self.again).grid(
+            row=10, column=1, columnspan=2, sticky="w", pady=(2, 0))
 
         buttons = ttk.Frame(root, padding=(12, 0))
         buttons.pack(fill="x")
@@ -339,6 +343,7 @@ class App:
         days = date_range(job.date_start, job.date_end) if need_dates else []
         if not job.download_path:
             raise ValueError("请选择保存文件夹。")
+        job.again = self.again.get()
         return job, len(stations) * len(days)
 
     def start(self):
@@ -373,6 +378,11 @@ class App:
             self.messages.put(("log", "意外错误：\n" + traceback.format_exc()))
             self.messages.put(("done", ("下载未完成", f"{type(error).__name__}: {error}", False)))
             return
+        if not (with_data or n_empty or failures or self.stop_event.is_set()):
+            text = "这些日期都已下载完整，没有需要下载的。要重新下载，请勾选“已下载完整的也重新下载”。"
+            log(text)
+            self.messages.put(("done", ("下载完成", text, True)))
+            return
         summary = f"有数据 {with_data} 个，无数据 {n_empty} 个，失败 {len(failures)} 个。"
         log("完成。" + summary)
         body = summary + ("\n\n" + "\n".join(failures[:15]) if failures else "")
@@ -386,6 +396,10 @@ class App:
         kind = {"✓": "ok", "○": "empty", "✗": "fail"}.get(text[:1], "info")
         if text.startswith(("错误", "意外错误")):
             kind = "error"
+        total = re.search(r"= (\d+) 个文件", text)
+        if total:  # known only once the complete files are left out
+            self.total = int(total.group(1))
+            self.progress.configure(maximum=max(self.total, 1))
         if kind in self.counts:
             self.counts[kind] += 1
             done = sum(self.counts.values())
@@ -462,8 +476,6 @@ class App:
 
     def follow_task(self, name: str, log: Path, on_done=None, timeout_s: int = 90):
         """Show the log of a running scheduled task live in 运行信息, with the progress bar."""
-        import re
-
         self.following = name
         self.start_button.configure(state="disabled")
         self.total, self.counts = 0, {"ok": 0, "empty": 0, "fail": 0}
@@ -505,10 +517,6 @@ class App:
                 text = re.sub(r"^\[[\d\- :]+\]\s*", "", line)
                 if not text:
                     continue
-                total = re.search(r"= (\d+) 个文件", text)
-                if total:
-                    self.total = int(total.group(1))
-                    self.progress.configure(maximum=max(self.total, 1))
                 self.append(text)
                 if text.startswith(("完成。", "错误：", "意外错误：")):
                     done = text
@@ -901,8 +909,6 @@ class AlertPanel:
             lines = path.read_text(encoding="utf-8").strip().splitlines()
         except OSError:
             return ""
-        import re
-
         last = re.sub(r"^\[\d{4}-(\d\d-\d\d \d\d:\d\d):\d\d\]\s*", r"\1 ", lines[-1]) if lines else ""
         last = re.sub(r"系统关注 \d+ 条，新记录 \d+ 条，", "", last.replace("完成。", ""))
         return f"上次运行 {last}" if last else ""

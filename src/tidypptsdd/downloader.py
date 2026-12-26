@@ -1,6 +1,6 @@
 """Browser download of the station CSVs, ported from tidypptsdd::download_csv_auto() (R).
 
-It drives the Chrome or Edge already installed on the computer (through Playwright),
+It drives the Chrome or Edge already installed on the computer (see browser.py),
 logs in to the pig performance test station website, opens the "下载CSV数据" report
 and downloads one CSV per station and day. Files are named and sorted the same way as
 the R package: <folder>/NonEmptyCSVs|EmptyCSVs/<station>/location<station>_<date>data_<download date>download.csv
@@ -17,6 +17,8 @@ import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import browser
 
 APP_NAME = "tidypptsdd"
 APP_TITLE = "测定站 CSV 下载工具"
@@ -44,7 +46,7 @@ DATE_END = 'xpath=//*[@id="datetimepicker1"]/input'
 DOWNLOAD_BUTTON = 'xpath=//*[@id="reports_download_csv_data"]/div[4]/button'
 DOWNLOAD_BUTTON_ANY = 'xpath=//*[starts-with(@id, "reports_download")]//button'  # e.g. the 区域 report
 
-BROWSER_CHANNELS = {"chrome": "chrome", "edge": "msedge"}
+BROWSERS = tuple(browser.LABELS)
 
 
 # --------------------------------------------------------------------------- settings
@@ -328,35 +330,33 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
     if not todo:
         return 0, 0, []
 
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
-    from playwright.sync_api import sync_playwright
+    engines = browser.engines()
+    for engine in engines:
+        try:
+            return _download(settings, urls, folder, todo, log, stop_event, engine, last=engine == engines[-1])
+        except TryOtherEngine as error:
+            log(f"{error}。换用旧的浏览器控制方式再试。")
+    raise AssertionError("unreachable")
 
+
+class TryOtherEngine(Exception):
+    """Nothing worked with this way of driving the browser, and there is another one."""
+
+
+def _download(settings: Settings, urls: dict, folder: Path, todo: list[tuple[str, str]], log,
+              stop_event: threading.Event | None, engine: str, last: bool) -> tuple[int, int, list[str]]:
     staging = folder / ".nedap-staging"
     staging.mkdir(exist_ok=True)
-    channel = BROWSER_CHANNELS[settings.browser]
-    browser_label = "Edge" if settings.browser == "edge" else "Chrome"
+    browser_label = browser.LABELS[settings.browser]
     with_data = empty = 0
     failures: list[str] = []
-    with sync_playwright() as p:
-        try:
-            browser = p.chromium.launch(channel=channel, headless=settings.headless)
-        except PlaywrightError as error:
-            raise DownloadError(
-                f"无法启动 {browser_label}。请确认这台电脑已安装 {browser_label}，或换另一个浏览器。\n{error}"
-            ) from None
-        context = browser.new_context(accept_downloads=True)
-        context.set_default_timeout(20_000)
-        page = context.new_page()
-        try:
+    try:
+        with browser.open_page(settings.browser, settings.headless, engine) as page:
             log(f"正在用 {browser_label} 登录 {urls['login']} ...")
-            page.goto(urls["login"])
-            page.locator(LOGIN_USER).fill(settings.username)
-            page.locator(LOGIN_PASSWORD).fill(settings.password)
-            page.locator(LOGIN_BUTTON).click()
+            log_in(page, settings, urls["login"])
             try:
                 page.locator(REPORTS_MENU).wait_for(state="visible", timeout=30_000)
-            except PlaywrightTimeout:
+            except Exception:  # noqa: BLE001 - both engines' timeouts
                 if page.locator(LOGIN_PASSWORD).count():
                     raise DownloadError("登录失败，请检查网址、用户名和密码。") from None
                 raise
@@ -403,6 +403,8 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
                 if message:
                     retry.append((day, station, message))
                     log(f"测定站 {station}，{day} 没有下载成功：{message}")
+                    if not last and with_data + empty == 0 and len(retry) == min(3, len(todo)):
+                        raise TryOtherEngine(f"前 {len(retry)} 个都没有下载成功")
             # Once more at the end, for a slow moment of the site. Not when nothing worked at
             # all, and no longer after 3 failures in a row: then the site itself has a problem.
             in_a_row = 0 if with_data + empty else 3
@@ -416,16 +418,37 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
                     failed(day, station, message)
             if stopped():
                 log("已停止。")
-        finally:
-            context.close()
-            browser.close()
-            try:
-                for leftover in staging.iterdir():
-                    leftover.unlink()
-                staging.rmdir()
-            except OSError:
-                pass
+    except browser.BrowserStartError as error:
+        if not last:
+            raise TryOtherEngine(f"没能启动 {browser_label}（{error}）") from None
+        raise DownloadError(start_message(browser_label, error)) from None
+    except browser.SiteError as error:
+        raise DownloadError(str(error)) from None
+    except (DownloadError, TryOtherEngine):
+        raise
+    except Exception as error:
+        if last:
+            raise
+        raise TryOtherEngine(f"没有登录成功（{error}）") from error
+    finally:
+        try:
+            for leftover in staging.iterdir():
+                leftover.unlink()
+            staging.rmdir()
+        except OSError:
+            pass
     return with_data, empty, failures
+
+
+def start_message(label: str, error: Exception) -> str:
+    return f"无法启动 {label}。请确认这台电脑已安装 {label}，或换另一个浏览器。\n{error}"
+
+
+def log_in(page, settings: Settings, url: str) -> None:
+    page.goto(url)
+    page.locator(LOGIN_USER).fill(settings.username)
+    page.locator(LOGIN_PASSWORD).fill(settings.password)
+    page.locator(LOGIN_BUTTON).click()
 
 
 def open_csv_report(page, urls, log=None, state: dict | None = None) -> None:

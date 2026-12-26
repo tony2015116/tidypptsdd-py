@@ -7,9 +7,9 @@ import urllib.request
 import pytest
 
 from tidypptsdd.alerts import Alert, parse_rows, read_history, record, run_alerts, split_message, statistics
-from tidypptsdd.downloader import DownloadError, Settings
+from tidypptsdd.downloader import Settings
 
-from test_download import site  # noqa: F401 - the mock site fixture
+from test_download import engine, need_browser, site  # noqa: F401 - fixtures
 
 HEADER = ["", "VPU(Velos系统处理器)", "日期", "", "名字", "系统提示", "已确认"]
 
@@ -60,18 +60,14 @@ def test_history_and_statistics(tmp_path):
 
 
 @pytest.mark.parametrize("user", ["test", "test2", "test3"])
-def test_end_to_end_alerts(site, tmp_path, user):  # noqa: F811
+def test_end_to_end_alerts(site, tmp_path, user, engine):  # noqa: F811
     urllib.request.urlopen(site + "maintenance/reset").read()
     settings = Settings(url=site, username=user, password="secret",
                         browser=os.environ.get("TIDYPPTSDD_TEST_BROWSER", "chrome"), headless=True)
     history = tmp_path / "h.csv"
     messages = []
-    try:
-        result = run_alerts(settings, messages.append, site="一场", history=history, runs=tmp_path / "runs.csv")
-    except DownloadError as error:
-        if "无法启动" in str(error):
-            pytest.skip(f"{settings.browser} is not installed")
-        raise
+    need_browser()
+    result = run_alerts(settings, messages.append, site="一场", history=history, runs=tmp_path / "runs.csv")
     # 4 a page, 2 pages; the last one cannot be deleted
     assert (result["seen"], result["new"], result["deleted"], result["left"]) == (6, 6, 5, 1), messages
     rows = read_history(history)
@@ -102,6 +98,7 @@ def test_task_xml_every_minutes():
 def test_cli_alerts(site, tmp_path, monkeypatch):  # noqa: F811
     from tidypptsdd import cli
 
+    need_browser()
     urllib.request.urlopen(site + "maintenance/reset").read()
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setenv("NEDAP_PASSWORD", "secret")
@@ -110,8 +107,6 @@ def test_cli_alerts(site, tmp_path, monkeypatch):  # noqa: F811
                       % (site, os.environ.get("TIDYPPTSDD_TEST_BROWSER", "chrome")), encoding="utf-8")
     code = cli.main(["alerts", "--config", str(config), "--profile", "一场", "--keep"])
     log = (tmp_path / "tidypptsdd" / "last-run.log").read_text(encoding="utf-8")
-    if "无法启动" in log:
-        pytest.skip("browser is not installed")
     assert code == 0 and "系统关注 6 条，新记录 6 条，已删除 0 条，未删除 6 条" in log, log
     assert len(read_history(tmp_path / "tidypptsdd" / "系统关注历史.csv")) == 6
 

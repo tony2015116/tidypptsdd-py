@@ -21,7 +21,7 @@ from ._version import __version__
 from .config import Config, Profile
 from .downloader import (
     APP_TITLE,
-    BROWSER_CHANNELS,
+    BROWSERS,
     DownloadError,
     date_range,
     parse_locations,
@@ -72,7 +72,7 @@ class App:
             "locations": tk.StringVar(value=config.locations),
             "date_start": tk.StringVar(value=yesterday), "date_end": tk.StringVar(value=yesterday),
             "download_path": tk.StringVar(value=config.download_path),
-            "browser": tk.StringVar(value=config.browser if config.browser in BROWSER_CHANNELS else "edge"),
+            "browser": tk.StringVar(value=config.browser if config.browser in BROWSERS else "edge"),
             "schedule_time": tk.StringVar(value=config.schedule_time or "07:30"),
             "schedule_name": tk.StringVar(), "schedule_count": tk.StringVar(),
             "stations": tk.StringVar(), "status": tk.StringVar(value="准备就绪"),

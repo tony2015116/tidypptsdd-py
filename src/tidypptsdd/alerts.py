@@ -14,18 +14,12 @@ import datetime as dt
 import re
 import threading
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .downloader import (
-    BROWSER_CHANNELS,
-    LOGIN_BUTTON,
-    LOGIN_PASSWORD,
-    LOGIN_USER,
-    DownloadError,
-    Settings,
-    config_path,
-)
+from . import browser
+from .downloader import LOGIN_PASSWORD, DownloadError, Settings, config_path, log_in, start_message
 
 # The page (Velos 2020): /system/AlarmPage.web, reached through 维护 (/system/OverviewPage.web).
 ALERT_PATH = "/system/AlarmPage.web"
@@ -361,21 +355,30 @@ def statistics(rows: list[dict], site: str | None = None) -> dict:
 # --------------------------------------------------------------------------- browser
 
 
-def _login(page, settings: Settings, log) -> str:
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+# This deletes something on the site without anybody watching, so it moves to the program's own
+# way of driving the browser (browser.py) one version after the download.
+ENGINE = "playwright"
 
+
+@contextmanager
+def _open_page(settings: Settings, engine: str):
+    try:
+        with browser.open_page(settings.browser, settings.headless, engine) as page:
+            yield page
+    except browser.BrowserStartError as error:
+        raise DownloadError(start_message(browser.LABELS[settings.browser], error)) from None
+
+
+def _login(page, settings: Settings, log) -> str:
     root = settings.url.strip().rstrip("/")
     if not re.match(r"^https?://", root, re.I):
         raise ValueError("网址应以 http:// 或 https:// 开头。")
     login = root + "/login/LoginPage.web"
     log(f"正在登录 {login} ...")
-    page.goto(login)
-    page.locator(LOGIN_USER).fill(settings.username)
-    page.locator(LOGIN_PASSWORD).fill(settings.password)
-    page.locator(LOGIN_BUTTON).click()
+    log_in(page, settings, login)
     try:
         page.wait_for_url(lambda url: "/login/" not in url, timeout=30_000)
-    except PlaywrightTimeout:
+    except Exception:  # noqa: BLE001 - both engines' timeouts
         if page.locator(LOGIN_PASSWORD).count():
             raise DownloadError("登录失败，请检查网址、用户名和密码。") from None
         raise
@@ -604,24 +607,13 @@ def _run_alerts(settings: Settings, log, site: str = "", delete: bool = True, al
     """Log in, read every 有效 alert, delete them (删除系统警报), and record them in the history
     with whether they were deleted. Some alerts cannot be deleted; they stay and are left alone.
     Returns {seen, new, deleted, left, alerts}."""
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import sync_playwright
-
     if not settings.username.strip() or not settings.password:
         raise ValueError("请填写用户名和密码。")
     site = site or settings.url
-    channel = BROWSER_CHANNELS[settings.browser]
-    label = "Edge" if settings.browser == "edge" else "Chrome"
+    engine = browser.engines(ENGINE)[0]
     result = {"seen": 0, "new": 0, "deleted": 0, "left": 0, "alerts": []}
-    with sync_playwright() as p:
-        try:
-            browser = p.chromium.launch(channel=channel, headless=settings.headless)
-        except PlaywrightError as error:
-            raise DownloadError(f"无法启动 {label}。请确认这台电脑已安装 {label}，或换另一个浏览器。\n{error}") from None
-        context = browser.new_context(viewport={"width": 1400, "height": 900})
-        context.set_default_timeout(20_000)
-        page = context.new_page()
-        page.on("dialog", lambda dialog: dialog.accept())
+    with _open_page(settings, engine) as page:
+        page.accept_dialogs()
         alerts: list[Alert] = []
         try:
             root = _login(page, settings, log)
@@ -668,7 +660,4 @@ def _run_alerts(settings: Settings, log, site: str = "", delete: bool = True, al
             except Exception:  # noqa: BLE001
                 pass
             raise
-        finally:
-            context.close()
-            browser.close()
     return result

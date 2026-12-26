@@ -330,33 +330,18 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
     if not todo:
         return 0, 0, []
 
-    engines = browser.engines()
-    for engine in engines:
-        try:
-            return _download(settings, urls, folder, todo, log, stop_event, engine, last=engine == engines[-1])
-        except TryOtherEngine as error:
-            log(f"{error}。换用旧的浏览器控制方式再试。")
-    raise AssertionError("unreachable")
-
-
-class TryOtherEngine(Exception):
-    """Nothing worked with this way of driving the browser, and there is another one."""
-
-
-def _download(settings: Settings, urls: dict, folder: Path, todo: list[tuple[str, str]], log,
-              stop_event: threading.Event | None, engine: str, last: bool) -> tuple[int, int, list[str]]:
     staging = folder / ".nedap-staging"
     staging.mkdir(exist_ok=True)
     browser_label = browser.LABELS[settings.browser]
     with_data = empty = 0
     failures: list[str] = []
     try:
-        with browser.open_page(settings.browser, settings.headless, engine) as page:
+        with browser.open_page(settings.browser, settings.headless) as page:
             log(f"正在用 {browser_label} 登录 {urls['login']} ...")
             log_in(page, settings, urls["login"])
             try:
                 page.locator(REPORTS_MENU).wait_for(state="visible", timeout=30_000)
-            except Exception:  # noqa: BLE001 - both engines' timeouts
+            except browser.BrowserTimeout:
                 if page.locator(LOGIN_PASSWORD).count():
                     raise DownloadError("登录失败，请检查网址、用户名和密码。") from None
                 raise
@@ -403,8 +388,6 @@ def _download(settings: Settings, urls: dict, folder: Path, todo: list[tuple[str
                 if message:
                     retry.append((day, station, message))
                     log(f"测定站 {station}，{day} 没有下载成功：{message}")
-                    if not last and with_data + empty == 0 and len(retry) == min(3, len(todo)):
-                        raise TryOtherEngine(f"前 {len(retry)} 个都没有下载成功")
             # Once more at the end, for a slow moment of the site. Not when nothing worked at
             # all, and no longer after 3 failures in a row: then the site itself has a problem.
             in_a_row = 0 if with_data + empty else 3
@@ -419,17 +402,9 @@ def _download(settings: Settings, urls: dict, folder: Path, todo: list[tuple[str
             if stopped():
                 log("已停止。")
     except browser.BrowserStartError as error:
-        if not last:
-            raise TryOtherEngine(f"没能启动 {browser_label}（{error}）") from None
         raise DownloadError(start_message(browser_label, error)) from None
     except browser.SiteError as error:
         raise DownloadError(str(error)) from None
-    except (DownloadError, TryOtherEngine):
-        raise
-    except Exception as error:
-        if last:
-            raise
-        raise TryOtherEngine(f"没有登录成功（{error}）") from error
     finally:
         try:
             for leftover in staging.iterdir():

@@ -188,17 +188,11 @@ def selftest(out: str) -> int:
     except Exception as error:  # noqa: BLE001
         ok = False
         lines.append(f"ERROR Tk: {type(error).__name__}: {error}")
-    try:
-        from playwright._impl._driver import compute_driver_executable
+    from .browser import LABELS, find_browser
 
-        driver = compute_driver_executable()
-        driver = driver[0] if isinstance(driver, tuple) else driver
-        found = Path(driver).exists()
-        lines.append(f"playwright driver {'found' if found else 'MISSING'}: {driver}")
-        ok = ok and found
-    except Exception as error:  # noqa: BLE001
-        ok = False
-        lines.append(f"ERROR playwright: {type(error).__name__}: {error}")
+    found = {LABELS[name]: find_browser(name) for name in LABELS}
+    lines += [f"{label}: {path or 'not installed'}" for label, path in found.items()]
+    ok = ok and any(found.values())
     Path(out).mkdir(parents=True, exist_ok=True)
     Path(out, "tidypptsdd-selftest.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0 if ok else 1

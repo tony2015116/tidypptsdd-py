@@ -355,15 +355,10 @@ def statistics(rows: list[dict], site: str | None = None) -> dict:
 # --------------------------------------------------------------------------- browser
 
 
-# This deletes something on the site without anybody watching, so it moves to the program's own
-# way of driving the browser (browser.py) one version after the download.
-ENGINE = "playwright"
-
-
 @contextmanager
-def _open_page(settings: Settings, engine: str):
+def _open_page(settings: Settings):
     try:
-        with browser.open_page(settings.browser, settings.headless, engine) as page:
+        with browser.open_page(settings.browser, settings.headless) as page:
             yield page
     except browser.BrowserStartError as error:
         raise DownloadError(start_message(browser.LABELS[settings.browser], error)) from None
@@ -378,7 +373,7 @@ def _login(page, settings: Settings, log) -> str:
     log_in(page, settings, login)
     try:
         page.wait_for_url(lambda url: "/login/" not in url, timeout=30_000)
-    except Exception:  # noqa: BLE001 - both engines' timeouts
+    except browser.BrowserTimeout:
         if page.locator(LOGIN_PASSWORD).count():
             raise DownloadError("登录失败，请检查网址、用户名和密码。") from None
         raise
@@ -610,9 +605,8 @@ def _run_alerts(settings: Settings, log, site: str = "", delete: bool = True, al
     if not settings.username.strip() or not settings.password:
         raise ValueError("请填写用户名和密码。")
     site = site or settings.url
-    engine = browser.engines(ENGINE)[0]
     result = {"seen": 0, "new": 0, "deleted": 0, "left": 0, "alerts": []}
-    with _open_page(settings, engine) as page:
+    with _open_page(settings) as page:
         page.accept_dialogs()
         alerts: list[Alert] = []
         try:

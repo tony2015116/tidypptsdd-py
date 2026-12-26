@@ -84,6 +84,24 @@ jobs:
           time.sleep(3)
           st = schedule.task_status()['ci-test']; print('::notice title=after::', st)
           assert st['result'] == 0, st
+          # paused: it stays, has no next run and cannot be started; resumed: as before
+          schedule.set_enabled('ci-test', False)
+          st = schedule.task_status()['ci-test']; print('::notice title=paused::', st)
+          assert st['state'] == 'Disabled', st
+          try: schedule.run_now('ci-test')
+          except RuntimeError as error: print(error)
+          else: raise AssertionError('a paused task was started')
+          schedule.set_enabled('ci-test', True)
+          st = schedule.task_status()['ci-test']; print('::notice title=resumed::', st)
+          assert st['state'] == 'Ready' and st['next'], st
+          # saved while paused: still paused
+          schedule.schedule_daily('ci-test', '23:58', enabled=False)
+          assert schedule.task_status()['ci-test']['state'] == 'Disabled'
+          schedule.schedule_every('ci-alerts', 10, ['--profile', 'ci'], enabled=False)
+          assert schedule.task_status()['ci-alerts']['state'] == 'Disabled'
+          schedule.set_enabled('ci-alerts', True)
+          assert schedule.task_status()['ci-alerts']['state'] == 'Ready'
+          assert schedule.unschedule('ci-alerts')
           assert schedule.unschedule('ci-test')
           "@
           if ($LASTEXITCODE) { exit 1 }

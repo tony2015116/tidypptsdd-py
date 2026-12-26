@@ -476,7 +476,8 @@ class App:
     # ================================================================== schedule
     def refresh_schedule_count(self):
         n = len(self.config.schedules)
-        self.v["schedule_count"].set(f"已设置 {n} 个" if n else "还没有定时任务")
+        paused = sum(1 for entry in self.config.schedules if entry.get("paused"))
+        self.v["schedule_count"].set(f"已设置 {n} 个" + (f"（{paused} 个暂停）" if paused else "") if n else "还没有定时任务")
         if not self.v["schedule_name"].get().strip():
             self.v["schedule_name"].set(self.v["locations"].get().strip().split(" ")[0] if self.v["locations"].get().strip() else "")
 
@@ -574,7 +575,17 @@ def register_schedule(entry: dict) -> None:
 
     schedule.schedule_daily(entry["name"], entry["time"], [
         "--profile", entry["profile"], "--locations", entry["locations"],
-        "--out", entry["download_path"], "--browser", entry.get("browser", "edge")])
+        "--out", entry["download_path"], "--browser", entry.get("browser", "edge")],
+        enabled=not entry.get("paused"))
+
+
+def toggle_paused(entry: dict) -> None:
+    """Pause or resume a task in Windows and in its entry, where "paused" is the day it was paused."""
+    from . import schedule
+
+    schedule.set_enabled(entry["name"], bool(entry.get("paused")))
+    if not entry.pop("paused", None):
+        entry["paused"] = dt.date.today().isoformat()
 
 
 class ScheduleDialog:
@@ -590,8 +601,8 @@ class ScheduleDialog:
         self.win = win = tk.Toplevel(app.root)
         win.title("所有定时任务")
         win.transient(app.root)
-        win.geometry("860x460")
-        win.minsize(760, 400)
+        win.geometry("860x490")
+        win.minsize(760, 430)
 
         frame = ttk.Frame(win, padding=12)
         frame.pack(fill="both", expand=True)
@@ -604,6 +615,7 @@ class ScheduleDialog:
             self.tree.column(key, width=width, stretch=key in ("locations",), anchor="w")
         self.tree.tag_configure("bad", foreground="#c42b1c")
         self.tree.tag_configure("good", foreground="#0f7b0f")
+        self.tree.tag_configure("paused", foreground="#8a8a8a")
         self.tree.grid(row=0, column=0, sticky="nsew")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show())
         bar = ttk.Scrollbar(frame, command=self.tree.yview)
@@ -638,11 +650,17 @@ class ScheduleDialog:
         ttk.Button(folder, text="同首页", command=self.use_main_folder).grid(row=0, column=1, padx=(6, 0))
         ttk.Button(folder, text="选择…", command=self.browse).grid(row=0, column=2, padx=(6, 0))
 
+        self.paused = tk.StringVar()
+        self.paused_label = ttk.Label(frame, textvariable=self.paused, style="Muted.TLabel", wraplength=820,
+                                      justify="left")
         buttons = ttk.Frame(frame)
-        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        for text, command in (("保存修改", self.save), ("立即运行", self.run_now), ("查看日志", self.show_log),
-                              ("删除", self.delete), ("刷新", self.reload)):
-            ttk.Button(buttons, text=text, command=command).pack(side="left", padx=(0, 8))
+        buttons.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        made = {}
+        for text, command in (("保存修改", self.save), ("立即运行", self.run_now), ("暂停", self.pause),
+                              ("查看日志", self.show_log), ("删除", self.delete), ("刷新", self.reload)):
+            made[text] = ttk.Button(buttons, text=text, command=command)
+            made[text].pack(side="left", padx=(0, 8))
+        self.run_button, self.pause_button = made["立即运行"], made["暂停"]
         ttk.Button(buttons, text="关闭", command=win.destroy).pack(side="right")
         self.status_request = 0
         self.reload()
@@ -683,10 +701,12 @@ class ScheduleDialog:
             else:
                 result = info.get("result_text", "")
                 tag = "good" if result == "成功" else "bad" if result and result not in ("还没运行过", "正在运行") else ""
+            if entry.get("paused") and tag != "bad":
+                tag = "paused"
             self.tree.insert("", "end", iid=entry["name"], tags=(tag,), values=(
                 entry["name"], entry["time"], entry["profile"], entry["locations"],
                 "Chrome" if entry.get("browser") == "chrome" else "Edge",
-                info.get("next", ""), info.get("last", ""), result))
+                "已暂停" if entry.get("paused") else info.get("next", ""), info.get("last", ""), result))
         for name, info in (status or {}).items():
             if info.get("legacy") and not self.tree.exists(name):
                 self.tree.insert("", "end", iid=name, tags=("bad",), values=(
@@ -703,6 +723,40 @@ class ScheduleDialog:
             var.set((entry or {}).get(key, ""))
         if entry and not self.v["download_path"].get().strip():
             self.use_main_folder()  # default: the folder of the main window
+        paused = bool((entry or {}).get("paused"))
+        self.pause_button.configure(text="恢复" if paused else "暂停", state="normal" if entry else "disabled")
+        self.run_button.configure(state="disabled" if paused else "normal")
+        if paused:
+            self.paused.set(self.paused_text(entry))
+            self.paused_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        else:
+            self.paused_label.grid_remove()
+
+    def paused_text(self, entry: dict) -> str:
+        """What a paused task does, and which data it fetches when it is resumed."""
+        from .cli import CATCH_UP_DAYS
+
+        since = dt.date.fromisoformat(entry["paused"])
+        days = (dt.date.today() - since).days
+        text = f"{since:%m-%d} 起暂停：到点不运行，设置都保留。"
+        if days < CATCH_UP_DAYS:
+            return text + f"恢复后，下次运行会补最近 {CATCH_UP_DAYS} 天缺的数据。"
+        return text + f"已暂停 {days} 天，恢复后只补最近 {CATCH_UP_DAYS} 天，更早的请在“数据下载”里选日期手动下载。"
+
+    def pause(self):
+        """暂停 or 恢复 the chosen task."""
+        from tkinter import messagebox
+
+        entry = self.config.schedule(self.selected() or "")
+        if not entry:
+            return
+        try:
+            toggle_paused(entry)
+            self.config.save()
+        except (RuntimeError, OSError) as error:
+            messagebox.showwarning("没有改变", str(error), parent=self.win)
+            return
+        self.reload()
 
     def main_folder(self) -> str:
         return self.app.v["download_path"].get().strip()
@@ -738,6 +792,8 @@ class ScheduleDialog:
             return
         entry = {k: var.get().strip() for k, var in self.v.items()}
         entry["browser"] = self.config.schedule(old).get("browser", "edge")
+        if self.config.schedule(old).get("paused"):  # stays paused
+            entry["paused"] = self.config.schedule(old)["paused"]
         try:
             entry["name"] = schedule.check_schedule_name(entry["name"])
             parse_locations(entry["locations"], self.config.groups)
@@ -979,7 +1035,8 @@ class AlertPanel:
         today = [r for r in read_runs(site=self.profile.get().strip())
                  if r.get("开始时间", "").startswith(dt.date.today().isoformat())]
         deleted = sum(int(r.get("删除") or 0) for r in today)
-        status = f"状态：已开启，每 {entry.get('minutes')} 分钟一次。" if entry else "状态：未开启。"
+        status = "状态：未开启。" if not entry else "状态：已暂停，在“所有定时任务…”里恢复。" if entry.get("paused") \
+            else f"状态：已开启，每 {entry.get('minutes')} 分钟一次。"
         self.task_text.set(status + (f"今天检查 {len(today)} 次，删除 {deleted} 条。" if today else "") + self.last_run())
 
         from .alerts import daily_summary, repeated_alerts
@@ -1163,8 +1220,8 @@ class AlertTaskDialog:
         self.win = win = tk.Toplevel(self.app.root)
         win.title("系统关注：所有定时任务")
         win.transient(self.app.root)
-        win.geometry("820x600")
-        win.minsize(720, 520)
+        win.geometry("880x600")
+        win.minsize(820, 520)
         frame = ttk.Frame(win, padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
@@ -1177,6 +1234,7 @@ class AlertTaskDialog:
             self.tree.column(key, width=width, anchor="w", stretch=key == "上次结果")
         self.tree.tag_configure("bad", foreground="#c42b1c")
         self.tree.tag_configure("good", foreground="#0f7b0f")
+        self.tree.tag_configure("paused", foreground="#8a8a8a")
         self.tree.grid(row=0, column=0, sticky="ew")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show())
 
@@ -1190,9 +1248,12 @@ class AlertTaskDialog:
         ttk.Label(edit, text="浏览器").pack(side="left", padx=(16, 4))
         ttk.Combobox(edit, textvariable=self.browser, values=["Edge", "Chrome"], state="readonly",
                      width=8).pack(side="left")
-        for text, command in (("保存修改", self.save), ("立即运行", self.run_now), ("查看日志", self.show_log),
-                              ("删除", self.delete)):
-            ttk.Button(edit, text=text, command=command).pack(side="left", padx=(8, 0))
+        made = {}
+        for text, command in (("保存修改", self.save), ("立即运行", self.run_now), ("暂停", self.pause),
+                              ("查看日志", self.show_log), ("删除", self.delete)):
+            made[text] = ttk.Button(edit, text=text, command=command)
+            made[text].pack(side="left", padx=(8, 0))
+        self.run_button, self.pause_button = made["立即运行"], made["暂停"]
 
         head = ttk.Frame(frame)
         head.grid(row=2, column=0, sticky="ew", pady=(14, 4))
@@ -1261,10 +1322,12 @@ class AlertTaskDialog:
                 else "good" if last else ""
             if status is not None and os.name == "nt" and not info:
                 result = "Windows 中没有这个任务"
+            if entry.get("paused") and tag != "bad":
+                tag = "paused"
             self.tree.insert("", "end", iid=entry["name"], tags=(tag,), values=(
                 entry.get("profile", ""), f"每 {entry.get('minutes')} 分钟",
                 "Chrome" if entry.get("browser") == "chrome" else "Edge",
-                info.get("next", "读取中…" if status is None else ""),
+                "已暂停" if entry.get("paused") else info.get("next", "读取中…" if status is None else ""),
                 info.get("last") or last.get("开始时间", "")[:16], result))
         target = keep[0] if keep and self.tree.exists(keep[0]) else next(iter(self.tree.get_children()), None)
         if target:
@@ -1278,6 +1341,9 @@ class AlertTaskDialog:
         entry = self.selected()
         self.minutes.set(str((entry or {}).get("minutes", "")))
         self.browser.set("Chrome" if (entry or {}).get("browser") == "chrome" else "Edge" if entry else "")
+        paused = bool((entry or {}).get("paused"))
+        self.pause_button.configure(text="恢复" if paused else "暂停", state="normal" if entry else "disabled")
+        self.run_button.configure(state="disabled" if paused else "normal")
         site = (entry or {}).get("profile", "")
         self.runs.delete(*self.runs.get_children())
         rows = read_runs(site=site) if entry else []
@@ -1301,11 +1367,28 @@ class AlertTaskDialog:
         try:
             minutes = int(self.minutes.get().strip())
             browser = "chrome" if self.browser.get() == "Chrome" else "edge"
-            schedule.schedule_every(entry["name"], minutes, ["--profile", entry["profile"], "--browser", browser])
+            schedule.schedule_every(entry["name"], minutes, ["--profile", entry["profile"], "--browser", browser],
+                                    enabled=not entry.get("paused"))
             self.config.set_alert_schedule({**entry, "minutes": minutes, "browser": browser})
             self.config.save()
         except (ValueError, RuntimeError, OSError) as error:
             messagebox.showwarning("没有保存", str(error), parent=self.win)
+            return
+        self.reload()
+        self.panel.refresh()
+
+    def pause(self):
+        """暂停 or 恢复 the chosen task."""
+        from tkinter import messagebox
+
+        entry = self.selected()
+        if not entry:
+            return
+        try:
+            toggle_paused(entry)
+            self.config.save()
+        except (RuntimeError, OSError) as error:
+            messagebox.showwarning("没有改变", str(error), parent=self.win)
             return
         self.reload()
         self.panel.refresh()

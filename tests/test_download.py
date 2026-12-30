@@ -7,11 +7,13 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from tidypptsdd import downloader
 from tidypptsdd.browser import find_browser
 from tidypptsdd.downloader import (
     DownloadError,
@@ -23,6 +25,7 @@ from tidypptsdd.downloader import (
     report_is_empty,
     run_download,
     save_report,
+    site_queue,
     site_urls,
 )
 
@@ -76,6 +79,12 @@ def test_report_is_empty(tmp_path):
         report_is_empty(html)
 
 
+@pytest.fixture(autouse=True)
+def appdata(tmp_path_factory, monkeypatch):
+    """The queue of a site is kept next to config.json."""
+    monkeypatch.setenv("APPDATA", str(tmp_path_factory.mktemp("appdata")))
+
+
 @pytest.fixture(scope="module")
 def site():
     with socket.socket() as s:
@@ -120,7 +129,7 @@ def test_end_to_end(site, tmp_path):
         "NonEmptyCSVs/606/location606_2024-02-18data_2026-12-05download.csv",
         "NonEmptyCSVs/606/location606_2024-02-19data_2026-12-05download.csv",
     ]
-    assert not (tmp_path / ".nedap-staging").exists()
+    assert not list(tmp_path.glob(".nedap-staging*"))
 
 
 def test_wrong_password(site, tmp_path):
@@ -284,3 +293,65 @@ def test_scheduled_run_catches_up(tmp_path, monkeypatch):
     for args in ([], ["--start", "2024-02-18"], ["--start", "2024-02-18", "--catch-up", "3", "--again"]):
         assert cli.main(["run", "--config", str(config), *args]) == 0
     assert [(j.catch_up, j.again) for j in jobs] == [(7, False), (0, False), (3, True)]
+
+
+HOLD = """
+import sys, time
+from tidypptsdd.downloader import site_queue
+with site_queue(sys.argv[1], print):
+    print("locked", flush=True)
+    time.sleep(60)
+"""
+
+
+@pytest.fixture
+def other_process():
+    """Another process that is downloading from http://a/."""
+    process = subprocess.Popen([sys.executable, "-c", HOLD, "http://a/"], stdout=subprocess.PIPE, text=True)
+    assert process.stdout.readline().strip() == "locked"
+    yield process
+    process.kill()
+    process.wait()
+    process.stdout.close()
+
+
+def test_queue_waits_for_another_process(other_process, monkeypatch):
+    monkeypatch.setattr(downloader, "QUEUE_POLL_S", 0.05)
+    messages = []
+    with site_queue("http://b", messages.append) as turn:      # another site does not wait
+        assert turn and not messages
+    threading.Timer(0.5, other_process.kill).start()           # a run that is killed frees the site
+    with site_queue("HTTP://A", messages.append) as turn:
+        assert turn and other_process.wait(5) is not None
+    assert ["排队" in m for m in messages] == [True, False]
+
+
+def test_queue_can_be_stopped_and_has_an_end(other_process, monkeypatch, tmp_path):
+    monkeypatch.setattr(downloader, "QUEUE_POLL_S", 0.05)
+    settings, messages, stop = _settings("http://a", tmp_path), [], threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    assert run_download(settings, messages.append, stop) == (0, 0, [])
+    assert messages[-1] == "已停止。"
+    monkeypatch.setattr(downloader, "QUEUE_MINUTES", 0)
+    with pytest.raises(DownloadError, match="另一个下载还没有完成"):
+        run_download(settings, messages.append)
+
+
+def test_two_downloads_of_a_site_run_one_after_the_other(site, tmp_path):
+    need_browser()
+    messages, results = [], {}
+
+    def run(locations):
+        settings = _settings(site, tmp_path)
+        settings.locations, settings.date_end = locations, settings.date_start
+        results[locations] = run_download(settings, lambda text: messages.append((locations, text)))
+
+    threads = [threading.Thread(target=run, args=(locations,)) for locations in ("101 102", "201-206")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == {"101 102": (2, 0, []), "201-206": (6, 0, [])}, messages
+    who = [name for name, text in messages if text.startswith(("登录成功", "✓"))]
+    assert who in (["101 102"] * 3 + ["201-206"] * 7, ["201-206"] * 7 + ["101 102"] * 3)
+    assert sum("排队" in text for _, text in messages) == 1

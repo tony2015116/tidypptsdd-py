@@ -11,10 +11,15 @@ from __future__ import annotations
 import base64
 import csv
 import datetime as dt
+import hashlib
 import io
 import os
 import re
+import shutil
+import tempfile
 import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -299,16 +304,71 @@ def save_report(source: Path, folder: Path, station: str, day: str, download_dat
     return target, rows == 0
 
 
-# --------------------------------------------------------------------------- browser automation
+# --------------------------------------------------------------------------- one download per site
+
+QUEUE_MINUTES = 60   # longest wait for the other downloads of the site
+QUEUE_POLL_S = 1.0
 
 
 class DownloadError(Exception):
     pass
 
 
+def _try_lock(handle) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+@contextmanager
+def site_queue(url: str, log, stop_event: threading.Event | None = None):
+    """Wait until no other download of this site is running, in this program or in another process
+    (a scheduled task). Yields False when it was stopped while waiting.
+
+    The lock belongs to an open file, so the system frees it when a run is killed."""
+    site = url.strip().rstrip("/").casefold()
+    path = config_path().with_name("locks") / f"{hashlib.sha256(site.encode()).hexdigest()[:16]}.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "ab")
+    except OSError:      # the queue must not stop a download
+        yield True
+        return
+    with handle:         # closing the file frees the lock
+        end, waited = time.monotonic() + QUEUE_MINUTES * 60, False
+        while not _try_lock(handle):
+            if stop_event is not None and stop_event.is_set():
+                yield False
+                return
+            if time.monotonic() >= end:
+                raise DownloadError(f"等了 {QUEUE_MINUTES} 分钟，这个站点的另一个下载还没有完成。")
+            if not waited:
+                waited = True
+                log("这个站点正在进行另一个下载，排队等它完成…")
+            time.sleep(QUEUE_POLL_S)
+        if waited:
+            log("前一个下载已完成，现在开始。")
+        yield True
+
+
+# --------------------------------------------------------------------------- browser automation
+
+
 def run_download(settings: Settings, log, stop_event: threading.Event | None = None) -> tuple[int, int, list[str]]:
     """Download one file per station and day, except those already complete in the folder
-    (see plan_download). Returns (with data, empty, failures) of the files downloaded now."""
+    (see plan_download). Returns (with data, empty, failures) of the files downloaded now.
+
+    Downloads of the same site run one after the other."""
     urls = site_urls(settings.url)
     if not settings.username.strip() or not settings.password:
         raise ValueError("请填写用户名和密码。")
@@ -318,7 +378,15 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
         raise ValueError("请选择保存文件夹。")
     folder = Path(settings.download_path).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
+    with site_queue(settings.url, log, stop_event) as our_turn:
+        if not our_turn:
+            log("已停止。")
+            return 0, 0, []
+        return _download(settings, urls, stations, days, folder, log, stop_event)
 
+
+def _download(settings: Settings, urls: dict, stations: list[str], days: list[str], folder: Path, log,
+              stop_event: threading.Event | None) -> tuple[int, int, list[str]]:
     log(f"保存到 {folder}")
     log(f"共 {len(stations)} 台测定站 × {len(days)} 天。")
     todo, skipped, caught_up = plan_download(folder, stations, days, settings.again, settings.catch_up)
@@ -330,8 +398,8 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
     if not todo:
         return 0, 0, []
 
-    staging = folder / ".nedap-staging"
-    staging.mkdir(exist_ok=True)
+    # of this run only: another program may be downloading into the same folder
+    staging = Path(tempfile.mkdtemp(prefix=".nedap-staging-", dir=folder))
     browser_label = browser.LABELS[settings.browser]
     with_data = empty = 0
     failures: list[str] = []
@@ -406,12 +474,7 @@ def run_download(settings: Settings, log, stop_event: threading.Event | None = N
     except browser.SiteError as error:
         raise DownloadError(str(error)) from None
     finally:
-        try:
-            for leftover in staging.iterdir():
-                leftover.unlink()
-            staging.rmdir()
-        except OSError:
-            pass
+        shutil.rmtree(staging, ignore_errors=True)
     return with_data, empty, failures
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import os
 import re
 import threading
 from collections import Counter, defaultdict
@@ -167,6 +168,63 @@ def history_path() -> Path:
     return config_path().with_name("系统关注历史.csv")
 
 
+def waiting_path(path: Path) -> Path:
+    """Where new rows go while the file itself is open in Excel, which lets nobody else write to it."""
+    return path.with_name(f"{path.stem}-待并入.csv")
+
+
+def _write_rows(path: Path, fields: tuple, rows: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    first = not path.exists() or path.stat().st_size == 0
+    with open(path, "a", encoding="utf-8-sig" if first else "utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        if first:
+            writer.writerow(fields)
+        writer.writerows(rows)
+
+
+def _read_rows(path: Path) -> list[dict]:
+    """The rows of a file, and those that still wait to be put in it."""
+    rows = []
+    for file in (path, waiting_path(path)):
+        try:
+            with open(file, encoding="utf-8-sig", newline="") as handle:
+                rows += csv.DictReader(handle)
+        except OSError:
+            pass
+    return rows
+
+
+def merge_waiting(path: Path, fields: tuple) -> None:
+    """Put the waiting rows in the file. OSError when it is still open in Excel; they go on waiting."""
+    waiting = waiting_path(path)
+    if not waiting.exists():
+        return
+    _write_rows(path, fields, [])       # may it be written now?
+    mine = waiting.with_name(f"{waiting.stem}-{os.getpid()}-{threading.get_ident()}.tmp")
+    try:
+        os.replace(waiting, mine)       # only one of several runs gets them
+    except FileNotFoundError:
+        return
+    with open(mine, encoding="utf-8-sig", newline="") as handle:
+        rows = [[row.get(name) or "" for name in fields] for row in csv.DictReader(handle)]
+    try:
+        _write_rows(path, fields, rows)
+    except OSError:
+        _write_rows(waiting, fields, rows)
+        raise
+    finally:
+        mine.unlink(missing_ok=True)
+
+
+def _append_rows(path: Path, fields: tuple, rows: list) -> None:
+    try:
+        merge_waiting(path, fields)
+        _write_rows(path, fields, rows)
+    except OSError:
+        _write_rows(waiting_path(path), fields, rows)
+
+
 # One row per check: when, which site, how it was started, what it found and deleted.
 RUN_FIELDS = ("开始时间", "站点", "方式", "有效", "新记录", "删除", "未删除", "结果", "用时(秒)")
 
@@ -178,8 +236,6 @@ def runs_path() -> Path:
 def record_run(site: str, mode: str, started: dt.datetime, result: dict | None = None, error: str = "",
                path: Path | None = None) -> None:
     path = path or runs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    first = not path.exists() or path.stat().st_size == 0
     seconds = round((dt.datetime.now() - started).total_seconds())
     r = result or {}
     if error:
@@ -194,33 +250,20 @@ def record_run(site: str, mode: str, started: dt.datetime, result: dict | None =
         outcome = "只剩删不掉的"
     else:
         outcome = "没有警报"
-    with open(path, "a", encoding="utf-8-sig" if first else "utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        if first:
-            writer.writerow(RUN_FIELDS)
-        writer.writerow((f"{started:%Y-%m-%d %H:%M:%S}", site, mode, r.get("seen", ""), r.get("new", ""),
-                         r.get("deleted", ""), r.get("left", ""), outcome, seconds))
+    _append_rows(path, RUN_FIELDS, [(f"{started:%Y-%m-%d %H:%M:%S}", site, mode, r.get("seen", ""), r.get("new", ""),
+                                     r.get("deleted", ""), r.get("left", ""), outcome, seconds)])
 
 
 def read_runs(path: Path | None = None, site: str | None = None) -> list[dict]:
     """Runs, newest first."""
-    try:
-        with open(path or runs_path(), encoding="utf-8-sig", newline="") as handle:
-            rows = list(csv.DictReader(handle))
-    except OSError:
-        return []
+    rows = _read_rows(path or runs_path())
     if site:
         rows = [r for r in rows if r.get("站点") == site]
     return rows[::-1]
 
 
 def read_history(path: Path | None = None) -> list[dict]:
-    path = path or history_path()
-    try:
-        with open(path, encoding="utf-8-sig", newline="") as handle:
-            return [row for row in csv.DictReader(handle)]
-    except OSError:
-        return []
+    return _read_rows(path or history_path())
 
 
 def record(alerts: list[Alert], site: str, deleted: bool, path: Path | None = None) -> list[Alert]:
@@ -234,17 +277,14 @@ def record(alerts: list[Alert], site: str, deleted: bool, path: Path | None = No
             known.add(alert.key(site))
             new.append(alert)
     if not new:
+        try:
+            merge_waiting(path, HISTORY_FIELDS)
+        except OSError:
+            pass
         return new
-    path.parent.mkdir(parents=True, exist_ok=True)
-    first = not path.exists() or path.stat().st_size == 0
     now = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}"
-    with open(path, "a", encoding="utf-8-sig" if first else "utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        if first:
-            writer.writerow(HISTORY_FIELDS)
-        for a in new:
-            writer.writerow((now, site, a.vpu, a.date, a.name, a.message, a.part, a.kind, a.confirmed,
-                             "是" if deleted else "否"))
+    _append_rows(path, HISTORY_FIELDS, [(now, site, a.vpu, a.date, a.name, a.message, a.part, a.kind, a.confirmed,
+                                         "是" if deleted else "否") for a in new])
     return new
 
 
@@ -633,6 +673,8 @@ def _run_alerts(settings: Settings, log, site: str = "", delete: bool = True, al
             gone = [a for a in alerts if a.ident not in {b.ident for b in left}]
             new = record(gone, site, deleted=True, path=history) + record(left, site, deleted=False, path=history)
             result["new"], result["deleted"], result["left"] = len(new), len(gone), len(left)
+            if new and waiting_path(history or history_path()).exists():
+                log("历史文件正被占用（可能用 Excel 打开着），新记录先存在旁边，关闭后下次检查时自动并入。")
             for a in alerts:
                 if a in new:
                     log(f"! {a.date}  {a.vpu}  {a.name}  {a.message}" + ("" if a in gone else "（未删除）"))
